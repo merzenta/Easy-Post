@@ -26,6 +26,8 @@ import {
   matchRateWithCheckoutChoice,
   extractOrderShippingChoice,
   formatCarrierService,
+  extractAmountFromPrice,
+  formatPriceDisplay,
   OrderShippingChoice,
 } from '@/app/utils/rate-matcher';
 import { QuotaExceededUpgradeModal } from '@/app/dashboard/parts/modals/QuotaExceededUpgradeModal';
@@ -162,10 +164,12 @@ export function ShipmentPreparationModal({
   isOpen,
   onClose,
   order,
+  onNavigateToSettings,
 }: {
   isOpen: boolean;
   onClose: () => void;
   order: ShipmentModalOrder | null;
+  onNavigateToSettings?: () => void;
 }) {
   const {
     dashboard: { showToast },
@@ -195,6 +199,7 @@ export function ShipmentPreparationModal({
   // Live Carrier Rates State
   const [isFetchingRates, setIsFetchingRates] = useState(false);
   const [fetchError, setFetchError] = useState<string | null>(null);
+  const [isCredentialsError, setIsCredentialsError] = useState(false);
   const [currentShipment, setCurrentShipment] = useState<EasyPostShipment | null>(null);
   const [rates, setRates] = useState<EasyPostRate[]>([]);
   const [selectedRateId, setSelectedRateId] = useState<string | null>(null);
@@ -205,6 +210,18 @@ export function ShipmentPreparationModal({
   const [isBuying, setIsBuying] = useState(false);
   const [purchasedLabel, setPurchasedLabel] = useState<any>(null);
   const [isQuotaModalOpen, setIsQuotaModalOpen] = useState(false);
+
+  const handleNavigateToSettings = () => {
+    onClose();
+    if (onNavigateToSettings) {
+      onNavigateToSettings();
+    } else if (typeof window !== 'undefined') {
+      const url = new URL(window.location.href);
+      url.searchParams.set('tab', 'settings');
+      window.history.pushState({}, '', url.toString());
+      window.dispatchEvent(new PopStateEvent('popstate'));
+    }
+  };
 
   // Sync recipient, address, cartonization, and checkout choice from Wix Order schema
   useEffect(() => {
@@ -217,6 +234,7 @@ export function ShipmentPreparationModal({
     setMatchedRate(null);
     setMatchExplanation(null);
     setFetchError(null);
+    setIsCredentialsError(false);
 
     // 1. Recipient and Destination
     const parsed = extractOrderRecipient(order);
@@ -365,7 +383,21 @@ export function ShipmentPreparationModal({
         }
       } catch (err: any) {
         console.error('Fetch live rates error:', err);
-        setFetchError(err?.message || 'Failed to fetch carrier rates');
+        const errMsg = err?.message || 'Failed to fetch carrier rates';
+        const isCreds =
+          Boolean(err?.isCredentialsError) ||
+          /credentials|api.?key|unauthorized|401|forbidden|403|not configured|digest|Server Components render/i.test(
+            errMsg,
+          );
+
+        setIsCredentialsError(isCreds);
+        if (isCreds) {
+          setFetchError(
+            'EasyPost API credentials are not configured or invalid. Please configure your EasyPost API Key in Carrier & API Settings before calculating rates.',
+          );
+        } else {
+          setFetchError(errMsg);
+        }
       } finally {
         setIsFetchingRates(false);
       }
@@ -515,9 +547,7 @@ export function ShipmentPreparationModal({
   };
 
   const selectedRate = rates.find((r) => r.id === selectedRateId);
-  const customerPaidDisplay = shippingChoice?.cost?.price
-    ? `$${parseFloat(shippingChoice.cost.price).toFixed(2)}`
-    : '$0.00';
+  const customerPaidDisplay = formatPriceDisplay(shippingChoice?.cost?.price ?? shippingChoice?.amount);
 
   // 1. Success view
   if (purchasedLabel) {
@@ -557,7 +587,7 @@ export function ShipmentPreparationModal({
                   <Box direction='horizontal' align='space-between'>
                     <Text secondary>Postage Cost:</Text>
                     <Text weight='bold'>
-                      ${(purchasedLabel.rate_amount || 0).toFixed(2)} {purchasedLabel.rate_currency || 'USD'}
+                      ${(Number(purchasedLabel.rate_amount) || 0).toFixed(2)} {purchasedLabel.rate_currency || 'USD'}
                     </Text>
                   </Box>
                 </Box>
@@ -582,11 +612,15 @@ export function ShipmentPreparationModal({
             ? 'Purchasing Postage...'
             : isFetchingRates
               ? 'Calculating Rates...'
-              : selectedRate
-                ? `Buy Label: ${selectedRate.carrier} ${selectedRate.service} ($${parseFloat(selectedRate.rate).toFixed(2)})`
-                : 'Calculate Live Rates'
+              : isCredentialsError
+                ? 'Go to Carrier & API Settings'
+                : selectedRate
+                  ? `Buy Label: ${selectedRate.carrier} ${selectedRate.service} ($${(parseFloat(String(selectedRate.rate || '0')) || 0).toFixed(2)})`
+                  : 'Calculate Live Rates'
         }
-        primaryButtonOnClick={selectedRate ? handleBuySelectedLabel : () => fetchLiveRates()}
+        primaryButtonOnClick={
+          isCredentialsError ? handleNavigateToSettings : selectedRate ? handleBuySelectedLabel : () => fetchLiveRates()
+        }
         primaryButtonProps={{ disabled: isBuying || isFetchingRates }}
         secondaryButtonText='Cancel'
         secondaryButtonOnClick={onClose}
@@ -800,14 +834,44 @@ export function ShipmentPreparationModal({
             {fetchError && !isFetchingRates && (
               <Card>
                 <Card.Content>
-                  <Box direction='vertical' gap='SP2' align='center'>
-                    <Text skin='error' size='small'>
-                      {fetchError}
-                    </Text>
-                    <Button size='small' priority='secondary' onClick={() => fetchLiveRates()}>
-                      Retry Calculating Rates
-                    </Button>
-                  </Box>
+                  {isCredentialsError ? (
+                    <Box direction='vertical' gap='SP3' align='center' padding='SP2'>
+                      <Badge skin='warning' size='medium'>
+                        Setup Required
+                      </Badge>
+                      <Box direction='vertical' gap='SP1' align='center'>
+                        <Text weight='bold' size='medium'>
+                          EasyPost API Credentials Missing or Invalid
+                        </Text>
+                        <Text size='small' secondary style={{ textAlign: 'center', maxWidth: '480px' }}>
+                          To calculate live shipping rates and print postage labels, please configure a valid EasyPost
+                          API key in Carrier &amp; API Settings.
+                        </Text>
+                      </Box>
+                      <Box direction='horizontal' gap='SP2'>
+                        <Button size='small' priority='primary' onClick={handleNavigateToSettings}>
+                          Go to Carrier &amp; API Settings
+                        </Button>
+                        <Button size='small' priority='secondary' onClick={() => fetchLiveRates()}>
+                          Retry Calculating Rates
+                        </Button>
+                      </Box>
+                    </Box>
+                  ) : (
+                    <Box direction='vertical' gap='SP2' align='center'>
+                      <Text skin='error' size='small'>
+                        {fetchError}
+                      </Text>
+                      <Box direction='horizontal' gap='SP2'>
+                        <Button size='small' priority='secondary' onClick={() => fetchLiveRates()}>
+                          Retry Calculating Rates
+                        </Button>
+                        <Button size='small' priority='tertiary' onClick={handleNavigateToSettings}>
+                          Carrier &amp; API Settings
+                        </Button>
+                      </Box>
+                    </Box>
+                  )}
                 </Card.Content>
               </Card>
             )}
@@ -828,7 +892,8 @@ export function ShipmentPreparationModal({
                 {rates.map((rate) => {
                   const isSelected = rate.id === selectedRateId;
                   const isMatched = matchedRate?.id === rate.id;
-                  const rateCost = parseFloat(rate.rate).toFixed(2);
+                  const parsedRate = parseFloat(String(rate.rate || '0'));
+                  const rateCost = (!isNaN(parsedRate) ? parsedRate : 0).toFixed(2);
 
                   return (
                     <div
@@ -874,9 +939,9 @@ export function ShipmentPreparationModal({
                           <Text weight='bold' size='medium'>
                             ${rateCost} {rate.currency || 'USD'}
                           </Text>
-                          {isMatched && shippingChoice?.cost?.price && (
+                          {isMatched && (
                             <Text size='tiny' secondary>
-                              Customer paid ${parseFloat(shippingChoice.cost.price).toFixed(2)}
+                              Customer paid {customerPaidDisplay}
                             </Text>
                           )}
                         </Box>

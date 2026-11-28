@@ -232,7 +232,7 @@ export function ShipmentDetailsModal({ isOpen, onClose, shipment, orderNumber, o
                         POSTAGE COST
                       </Text>
                       <Text size='medium' weight='bold' style={{ color: '#059669' }}>
-                        ${(shipment.rate_amount || 0).toFixed(2)} {shipment.rate_currency || 'USD'}
+                        ${(Number(shipment.rate_amount) || 0).toFixed(2)} {shipment.rate_currency || 'USD'}
                       </Text>
                     </Box>
 
@@ -244,7 +244,7 @@ export function ShipmentDetailsModal({ isOpen, onClose, shipment, orderNumber, o
                         PACKAGE WEIGHT
                       </Text>
                       <Text size='small' weight='bold'>
-                        {parcel.weight || 0} oz ({((parcel.weight || 0) / 16).toFixed(2)} lbs)
+                        {Number(parcel.weight) || 0} oz ({((Number(parcel.weight) || 0) / 16).toFixed(2)} lbs)
                       </Text>
                     </Box>
 
@@ -254,7 +254,7 @@ export function ShipmentDetailsModal({ isOpen, onClose, shipment, orderNumber, o
                         DIMENSIONS (L × W × H)
                       </Text>
                       <Text size='small' weight='bold'>
-                        {parcel.length || 0}″ × {parcel.width || 0}″ × {parcel.height || 0}″
+                        {Number(parcel.length) || 0}″ × {Number(parcel.width) || 0}″ × {Number(parcel.height) || 0}″
                       </Text>
                     </Box>
                   </Box>

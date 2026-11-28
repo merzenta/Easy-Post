@@ -41,36 +41,62 @@ export interface FulfillmentSyncParams {
 export async function createShipmentForOrderAction(
   params: CreateShipmentParams,
   appIdentifier: AppIdentifier,
-): Promise<EasyPostShipment> {
-  const instanceId = await resolveInstanceId(appIdentifier);
-  const logger = createTenantLogger(instanceId, undefined, { orderId: params.orderId }, 'actions/createShipment');
-
-  const settings = await merchantSettingsRepo.getSettings(instanceId);
-  if (!settings || !settings.apiKey) {
-    throw new Error(`EasyPost API key not configured for store instance ${instanceId}`);
+): Promise<EasyPostShipment & { success?: boolean; isCredentialsError?: boolean; error?: string }> {
+  let instanceId = 'unknown';
+  try {
+    instanceId = await resolveInstanceId(appIdentifier);
+  } catch (err: any) {
+    return {
+      success: false,
+      error: 'Authentication failed. Please refresh the page and try again.',
+      isCredentialsError: false,
+    } as any;
   }
 
-  const client = createEasyPostClient(settings.apiKey);
+  const logger = createTenantLogger(instanceId, undefined, { orderId: params.orderId }, 'actions/createShipment');
 
-  const fromCountry = (settings.merchantLocation.country || 'US').trim().toUpperCase();
+  let settings;
+  try {
+    settings = await merchantSettingsRepo.getSettings(instanceId);
+  } catch (err: any) {
+    logger.error('SETTINGS_FETCH_FAILED', 'Could not load settings', err);
+  }
+
+  const rawKey = settings?.apiKey ? settings.apiKey.trim() : '';
+  const isKeyMissingOrPlaceholder =
+    !rawKey || rawKey.length < 10 || rawKey === 'EZTK_DUMMY' || rawKey.startsWith('your_') || rawKey === 'placeholder';
+
+  if (isKeyMissingOrPlaceholder) {
+    logger.warn('EASYPOST_KEY_NOT_CONFIGURED', 'EasyPost API key not configured or placeholder', { instanceId });
+    return {
+      success: false,
+      error:
+        'EasyPost API credentials are not configured or invalid. Please configure your EasyPost API Key in Carrier & API Settings before calculating rates.',
+      isCredentialsError: true,
+    } as any;
+  }
+
+  const client = createEasyPostClient(rawKey);
+
+  const fromCountry = (settings?.merchantLocation?.country || 'US').trim().toUpperCase();
   const fromAddress: EasyPostAddress = {
-    name: settings.merchantLocation.name || 'Warehouse Dispatch',
-    company: settings.merchantLocation.company || 'Store Warehouse',
-    street1: settings.merchantLocation.street1,
-    street2: settings.merchantLocation.street2 || undefined,
-    city: settings.merchantLocation.city,
-    state: normalizeStateCode(settings.merchantLocation.state, fromCountry),
-    zip: settings.merchantLocation.zip,
+    name: settings?.merchantLocation?.name || 'Warehouse Dispatch',
+    company: settings?.merchantLocation?.company || 'Store Warehouse',
+    street1: settings?.merchantLocation?.street1 || '100 Main St',
+    street2: settings?.merchantLocation?.street2 || undefined,
+    city: settings?.merchantLocation?.city || 'San Francisco',
+    state: normalizeStateCode(settings?.merchantLocation?.state || 'CA', fromCountry),
+    zip: settings?.merchantLocation?.zip || '94105',
     country: fromCountry,
-    phone: settings.merchantLocation.phone,
-    email: settings.merchantLocation.email || undefined,
+    phone: settings?.merchantLocation?.phone || '5555555555',
+    email: settings?.merchantLocation?.email || undefined,
   };
 
-  const toCountry = (params.recipient.country || 'US').trim().toUpperCase();
+  const toCountry = (params.recipient?.country || 'US').trim().toUpperCase();
   const toAddress: EasyPostAddress = {
     ...params.recipient,
     country: toCountry,
-    state: normalizeStateCode(params.recipient.state, toCountry),
+    state: normalizeStateCode(params.recipient?.state, toCountry),
   };
 
   logger.info('CREATING_SHIPMENT', 'Calling EasyPost to create shipment and generate live rates', {
@@ -78,19 +104,41 @@ export async function createShipmentForOrderAction(
     toCountry: toAddress.country,
     toState: toAddress.state,
     toZip: toAddress.zip,
-    weightOz: params.parcel.weight,
+    weightOz: params.parcel?.weight,
   });
 
   const isInternational = toAddress.country !== fromAddress.country;
 
-  const epResult = await client.getRates({
-    fromAddress,
-    toAddress,
-    parcel: params.parcel,
-    customsInfo: isInternational ? params.customsInfo : undefined,
-    carrierAccounts: settings.carrierAccounts.length > 0 ? settings.carrierAccounts : undefined,
-    reference: `WIX-${params.orderNumber || params.orderId}`,
-  });
+  let epResult;
+  try {
+    epResult = await client.getRates({
+      fromAddress,
+      toAddress,
+      parcel: params.parcel,
+      customsInfo: isInternational ? params.customsInfo : undefined,
+      carrierAccounts:
+        settings?.carrierAccounts && settings.carrierAccounts.length > 0 ? settings.carrierAccounts : undefined,
+      reference: `WIX-${params.orderNumber || params.orderId}`,
+    });
+  } catch (epErr: any) {
+    const errMsg = epErr?.message || String(epErr);
+    const isAuthErr =
+      epErr?.status === 401 ||
+      epErr?.status === 403 ||
+      epErr?.statusCode === 401 ||
+      epErr?.statusCode === 403 ||
+      /401|403|unauthorized|forbidden|invalid api key|bad credentials|credentials/i.test(errMsg);
+
+    logger.error('EASYPOST_API_ERROR', 'EasyPost rates query failed', epErr, { isAuthErr, errMsg });
+
+    return {
+      success: false,
+      error: isAuthErr
+        ? 'EasyPost API credentials are not configured or invalid. Please configure your EasyPost API Key in Carrier & API Settings.'
+        : errMsg || 'Failed to query carrier rates from EasyPost',
+      isCredentialsError: isAuthErr,
+    } as any;
+  }
 
   let selectedRate = epResult.rates[0];
   let matchExplanation = 'Defaulted to first available carrier rate';
@@ -122,7 +170,7 @@ export async function createShipmentForOrderAction(
     rate_id: selectedRate?.id,
     rate_amount: selectedRate ? parseFloat(selectedRate.rate) : 0,
     rate_currency: selectedRate?.currency || 'USD',
-    label_format: settings.defaultLabelFormat || 'PDF',
+    label_format: settings?.defaultLabelFormat || 'PDF',
     sender_address: fromAddress,
     recipient_address: params.recipient,
     parcel: params.parcel,
@@ -144,7 +192,11 @@ export async function createShipmentForOrderAction(
     matchExplanation,
   });
 
-  return saved;
+  return {
+    ...saved,
+    success: true,
+    isCredentialsError: false,
+  };
 }
 
 /**

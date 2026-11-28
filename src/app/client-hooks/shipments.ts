@@ -31,12 +31,21 @@ export const useCreateShipment = () => {
   const { mutateAsync } = useMutation({
     mutationFn: async (params: CreateShipmentParams) => {
       const accessToken = (await accessTokenPromise)!;
-      return createShipmentForOrderAction(params, { accessToken });
+      const res = await createShipmentForOrderAction(params, { accessToken });
+      if (res && (res as any).success === false) {
+        const customErr: any = new Error((res as any).error || 'Failed to calculate carrier rates');
+        customErr.isCredentialsError = Boolean((res as any).isCredentialsError);
+        customErr.code = (res as any).code;
+        throw customErr;
+      }
+      return res;
     },
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey });
-      void queryClient.invalidateQueries({ queryKey: ['orders'] });
-      void queryClient.invalidateQueries({ queryKey: ['wix-orders'] });
+    onSuccess: (data) => {
+      if ((data as any)?.success !== false) {
+        void queryClient.invalidateQueries({ queryKey });
+        void queryClient.invalidateQueries({ queryKey: ['orders'] });
+        void queryClient.invalidateQueries({ queryKey: ['wix-orders'] });
+      }
     },
   });
   return mutateAsync;

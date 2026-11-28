@@ -19,6 +19,45 @@ export interface RateMatchResult {
 }
 
 /**
+ * Safely extracts a numeric price formatted to 2 decimals from various shapes:
+ * - string (e.g. "12.50", "$12.50", "0", "0.00")
+ * - number (e.g. 12.5, 0)
+ * - Wix price object: { amount: "12.50", formattedAmount: "$12.50" }
+ * - nested: { price: ... }, { cost: ... }
+ * Returns null if missing, empty, or unparseable.
+ */
+export function extractAmountFromPrice(val: any): string | null {
+  if (val === null || val === undefined) return null;
+  if (typeof val === 'number') {
+    return isNaN(val) ? null : val.toFixed(2);
+  }
+  if (typeof val === 'string') {
+    const trimmed = val.trim();
+    if (!trimmed) return null;
+    const cleaned = trimmed.replace(/[^0-9.-]/g, '');
+    if (!cleaned) return null;
+    const num = parseFloat(cleaned);
+    return isNaN(num) ? null : num.toFixed(2);
+  }
+  if (typeof val === 'object') {
+    if (val.amount !== undefined) return extractAmountFromPrice(val.amount);
+    if (val.price !== undefined) return extractAmountFromPrice(val.price);
+    if (val.value !== undefined) return extractAmountFromPrice(val.value);
+  }
+  return null;
+}
+
+/**
+ * Formats any price or cost input safely as a currency string (e.g., "$12.50" or "$0.00").
+ * Guaranteed never to return "$NaN" or throw.
+ */
+export function formatPriceDisplay(val: any, fallback = '$0.00'): string {
+  const extracted = extractAmountFromPrice(val);
+  if (extracted === null) return fallback;
+  return `$${extracted}`;
+}
+
+/**
  * Normalizes text to lowercase alphanumeric only for robust comparison.
  */
 function clean(s?: string | null): string {
@@ -36,7 +75,8 @@ export function matchRateWithCheckoutChoice(
 
   const choiceCode = (choice?.code || '').trim();
   const choiceTitle = (choice?.title || '').trim();
-  const choicePrice = parseFloat(choice?.cost?.price || choice?.amount || '');
+  const rawPrice = extractAmountFromPrice(choice?.cost?.price ?? choice?.amount);
+  const choicePrice = rawPrice !== null ? parseFloat(rawPrice) : NaN;
 
   // 1. Direct Rate ID match (if rate was cached or rate ID persists)
   if (choiceCode) {
@@ -188,15 +228,27 @@ export function extractOrderShippingChoice(order?: any): OrderShippingChoice {
   const info = order.shippingInfo || {};
   const title = info.title || '';
   const code = info.code || '';
-  const costPrice = info.cost?.price || order.priceSummary?.shipping?.amount || '';
-  const currency = info.cost?.currency || order.currency || 'USD';
+
+  // Safely extract price from nested objects (e.g. info.cost?.price.amount or priceSummary)
+  const costPrice =
+    extractAmountFromPrice(info.cost?.price) ??
+    extractAmountFromPrice(info.cost?.amount) ??
+    extractAmountFromPrice(info.cost) ??
+    extractAmountFromPrice(order.priceSummary?.shipping?.amount) ??
+    extractAmountFromPrice(order.priceSummary?.shipping);
+
+  const currency =
+    info.cost?.currency ||
+    (typeof info.cost?.price === 'object' && info.cost?.price?.currency) ||
+    order.currency ||
+    'USD';
   const deliveryTime = info.logistics?.deliveryTime || '';
 
   return {
     title: title || undefined,
     code: code || undefined,
-    cost: costPrice ? { price: String(costPrice), currency } : undefined,
-    amount: costPrice ? String(costPrice) : undefined,
+    cost: costPrice !== null ? { price: costPrice, currency } : undefined,
+    amount: costPrice !== null ? costPrice : undefined,
     deliveryTime: deliveryTime || undefined,
   };
 }

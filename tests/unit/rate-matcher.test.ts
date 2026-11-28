@@ -4,6 +4,8 @@ import {
   matchRateWithCheckoutChoice,
   extractOrderShippingChoice,
   formatCarrierService,
+  extractAmountFromPrice,
+  formatPriceDisplay,
 } from '../../src/app/utils/rate-matcher';
 import { EasyPostRate } from '../../src/app/types/easypost.model';
 
@@ -146,5 +148,68 @@ test('Rate Matcher Unit Tests', async (t) => {
     assert.strictEqual(formatCarrierService('FedExDefault', 'FEDEX_2_DAY'), 'FedEx — 2 Day');
     assert.strictEqual(formatCarrierService('FedExDefault', 'FEDEX_GROUND'), 'FedEx — Ground');
     assert.strictEqual(formatCarrierService('USPS', 'Express'), 'USPS — Priority Mail Express');
+  });
+
+  await t.test('extractAmountFromPrice safely parses numbers, strings, and Wix objects', () => {
+    assert.strictEqual(extractAmountFromPrice(null), null);
+    assert.strictEqual(extractAmountFromPrice(undefined), null);
+    assert.strictEqual(extractAmountFromPrice(''), null);
+    assert.strictEqual(extractAmountFromPrice('Free shipping'), null);
+    assert.strictEqual(extractAmountFromPrice('NaN'), null);
+
+    // Numeric inputs
+    assert.strictEqual(extractAmountFromPrice(0), '0.00');
+    assert.strictEqual(extractAmountFromPrice(15), '15.00');
+    assert.strictEqual(extractAmountFromPrice(15.99), '15.99');
+
+    // String inputs
+    assert.strictEqual(extractAmountFromPrice('0'), '0.00');
+    assert.strictEqual(extractAmountFromPrice('0.00'), '0.00');
+    assert.strictEqual(extractAmountFromPrice('15.5'), '15.50');
+    assert.strictEqual(extractAmountFromPrice('$24.95'), '24.95');
+
+    // Wix price objects
+    assert.strictEqual(extractAmountFromPrice({ amount: '0.00', formattedAmount: '$0.00' }), '0.00');
+    assert.strictEqual(extractAmountFromPrice({ amount: '12.50' }), '12.50');
+    assert.strictEqual(extractAmountFromPrice({ price: { amount: '19.99' } }), '19.99');
+  });
+
+  await t.test('formatPriceDisplay prevents NaN display across all invalid/free/zero inputs', () => {
+    assert.strictEqual(formatPriceDisplay(undefined), '$0.00');
+    assert.strictEqual(formatPriceDisplay(null), '$0.00');
+    assert.strictEqual(formatPriceDisplay('Free shipping'), '$0.00');
+    assert.strictEqual(formatPriceDisplay({ amount: '0' }), '$0.00');
+    assert.strictEqual(formatPriceDisplay({ amount: '0.00' }), '$0.00');
+    assert.strictEqual(formatPriceDisplay(0), '$0.00');
+    assert.strictEqual(formatPriceDisplay('15.50'), '$15.50');
+    assert.notStrictEqual(formatPriceDisplay(undefined), '$NaN');
+    assert.notStrictEqual(formatPriceDisplay('Free shipping'), '$NaN');
+    assert.notStrictEqual(formatPriceDisplay({ amount: '0' }), '$NaN');
+  });
+
+  await t.test('extractOrderShippingChoice correctly handles Wix Free Shipping orders without NaN', () => {
+    const freeShippingOrder = {
+      shippingInfo: {
+        title: 'Free shipping',
+        cost: {
+          price: {
+            amount: '0.00',
+            formattedAmount: '$0.00',
+          },
+        },
+      },
+      priceSummary: {
+        shipping: {
+          amount: '0',
+          formattedAmount: '$0.00',
+        },
+      },
+    };
+
+    const choice = extractOrderShippingChoice(freeShippingOrder);
+    assert.strictEqual(choice.title, 'Free shipping');
+    assert.strictEqual(choice.cost?.price, '0.00');
+    assert.strictEqual(formatPriceDisplay(choice.cost?.price), '$0.00');
+    assert.notStrictEqual(formatPriceDisplay(choice.cost?.price), '$NaN');
   });
 });

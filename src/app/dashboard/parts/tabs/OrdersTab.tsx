@@ -8,10 +8,10 @@ import { useSDK } from '@/app/utils/wix-sdk.client-only';
 import { ShipmentPreparationModal, ShipmentModalOrder } from '@/app/dashboard/parts/modals/ShipmentPreparationModal';
 import { ShipmentDetailsModal } from '@/app/dashboard/parts/modals/ShipmentDetailsModal';
 import { extractOrderRecipient } from '@/app/utils/address-helper';
-import { formatCarrierService } from '@/app/utils/rate-matcher';
+import { formatCarrierService, extractAmountFromPrice } from '@/app/utils/rate-matcher';
 import { EasyPostShipment } from '@/app/types/easypost.model';
 
-export function OrdersTab() {
+export function OrdersTab({ onNavigateTab }: { onNavigateTab?: (tab: string) => void } = {}) {
   const { data: ordersData, isLoading: isOrdersLoading } = useSearchOrders(50);
   const { data: shipments = [], isLoading: isShipmentsLoading } = useShipments();
   const {
@@ -109,9 +109,8 @@ export function OrdersTab() {
         ? `${recipient.city}${recipient.city && recipient.state ? ', ' : ''}${recipient.state} ${recipient.zip} (${recipient.country})`.trim()
         : 'Standard Destination';
 
-    const orderTotal = order.priceSummary?.total?.amount
-      ? `$${parseFloat(order.priceSummary.total.amount).toFixed(2)}`
-      : '$0.00';
+    const parsedTotal = extractAmountFromPrice(order.priceSummary?.total?.amount ?? order.priceSummary?.total);
+    const orderTotal = parsedTotal !== null ? `$${parsedTotal}` : '$0.00';
 
     const orderId = order._id || order.id;
     const orderNumber = order.number || orderId?.slice(0, 8);
@@ -139,9 +138,14 @@ export function OrdersTab() {
     const parts = rawShippingTitle.split('—').map((s: string) => s.trim());
     const formattedShippingTitle =
       parts.length === 2 ? formatCarrierService(parts[0], parts[1]) : formatCarrierService(undefined, rawShippingTitle);
-    const shippingCost = order.shippingInfo?.cost?.price || order.priceSummary?.shipping?.amount;
+    const parsedShippingCost = extractAmountFromPrice(
+      order.shippingInfo?.cost?.price ??
+        order.shippingInfo?.cost ??
+        order.priceSummary?.shipping?.amount ??
+        order.priceSummary?.shipping,
+    );
     const formattedCost =
-      shippingCost && parseFloat(shippingCost) > 0 ? ` ($${parseFloat(shippingCost).toFixed(2)})` : '';
+      parsedShippingCost !== null && parseFloat(parsedShippingCost) > 0 ? ` ($${parsedShippingCost})` : '';
     const shippingMethod = `${formattedShippingTitle}${formattedCost}`;
 
     return {
@@ -331,6 +335,18 @@ export function OrdersTab() {
           onClose={() => {
             setIsFulfillModalOpen(false);
             setSelectedOrder(null);
+          }}
+          onNavigateToSettings={() => {
+            setIsFulfillModalOpen(false);
+            setSelectedOrder(null);
+            if (onNavigateTab) {
+              onNavigateTab('settings');
+            } else if (typeof window !== 'undefined') {
+              const url = new URL(window.location.href);
+              url.searchParams.set('tab', 'settings');
+              window.history.pushState({}, '', url.toString());
+              window.dispatchEvent(new PopStateEvent('popstate'));
+            }
           }}
         />
       )}

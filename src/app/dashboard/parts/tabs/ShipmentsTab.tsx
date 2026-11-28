@@ -252,7 +252,7 @@ export function ShipmentsTab() {
                     title: 'Cost',
                     render: (row) => (
                       <Text size='small' weight='bold'>
-                        ${row.rate_amount?.toFixed(2)} {row.rate_currency}
+                        ${(Number(row.rate_amount) || 0).toFixed(2)} {row.rate_currency || 'USD'}
                       </Text>
                     ),
                     width: '100px',

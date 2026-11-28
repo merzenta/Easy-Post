@@ -120,7 +120,7 @@ export const ShippingRatesPageContent = ({}: {}) => {
               ]}
             />
 
-            {activeTab === 'orders' && <OrdersTab />}
+            {activeTab === 'orders' && <OrdersTab onNavigateTab={(tab) => setActiveTab(tab)} />}
             {activeTab === 'shipments' && <ShipmentsTab />}
             {activeTab === 'manifests' && <ManifestsTab />}
             {activeTab === 'tracking' && <TrackingTab />}
