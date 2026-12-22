@@ -1,7 +1,9 @@
 'use client';
 
 import React, { useState } from 'react';
-import { Card, Table, Badge, Button, Box, Text, Loader, EmptyState } from '@wix/design-system';
+import { Panel, DataTable, Status } from '../DataTable';
+import { Icon } from '../PageHeader';
+import { Shimmer } from '../Skeletons';
 import { useShipments } from '@/app/client-hooks/shipments';
 import { useManifests, useCreateManifest } from '@/app/client-hooks/manifests';
 import { useSDK } from '@/app/utils/wix-sdk.client-only';
@@ -46,147 +48,62 @@ export function ManifestsTab() {
   };
 
   return (
-    <Box direction='vertical' gap='SP5'>
-      {/* Top Section: Today's Dispatch Queue */}
-      <Card>
-        <Card.Header
-          title="Today's Dispatch Queue (Awaiting SCAN Form)"
-          subtitle='Consolidate purchased shipping labels into a single barcode SCAN document for driver pickup.'
-        />
-        <Card.Divider />
-        <Card.Content>
-          <Box direction='vertical' gap='SP4'>
-            <Box gap='SP6' verticalAlign='middle'>
-              <Box direction='vertical'>
-                <Text size='tiny' secondary>
-                  UNMANIFESTED SHIPMENTS
-                </Text>
-                <Text size='medium' weight='bold'>
-                  {isLoadingShipments ? '...' : readyParcelCount}
-                </Text>
-              </Box>
-
-              <Box flex='1' />
-
-              <Button
-                priority='primary'
-                size='medium'
-                disabled={readyParcelCount === 0 || manifesting}
-                onClick={handleCreateScanForm}
-              >
-                {manifesting ? 'Generating SCAN Form...' : `Create SCAN Form (${readyParcelCount})`}
-              </Button>
-            </Box>
-
-            {readyParcelCount === 0 && !isLoadingShipments && (
-              <Text size='small' secondary>
-                All purchased shipments have been included in a SCAN form, or no labels are currently pending manifest.
-              </Text>
-            )}
-          </Box>
-        </Card.Content>
-      </Card>
-
-      {/* Bottom Section: SCAN Form History */}
-      <Card hideOverflow>
-        <Card.Header
-          title='End-of-Day SCAN Form History'
-          subtitle='Download printable barcode driver manifest sheets for past carrier handoffs.'
-        />
-        <Card.Divider />
-        {isLoadingManifests ? (
-          <Card.Content>
-            <Box height='200px' verticalAlign='middle' align='center'>
-              <Loader size='medium' />
-            </Box>
-          </Card.Content>
-        ) : scanForms.length === 0 ? (
-          <Card.Content>
-            <EmptyState
-              title='No SCAN forms generated yet'
-              subtitle='When you manifest shipments for carrier pickup, the generated documents will be saved here.'
-            />
-          </Card.Content>
+    <>
+      <Panel
+        icon='ClipboardList1'
+        title='Today’s dispatch queue'
+        subtitle='Combine purchased shipping labels into one SCAN form for carrier pickup.'
+        suffix={
+          <button className='ep-btn primary' disabled={!readyParcelCount || manifesting} onClick={handleCreateScanForm}>
+            <Icon name='ScanBarcode' />
+            {manifesting ? 'Generating…' : 'Create SCAN form'} {readyParcelCount}
+          </button>
+        }
+      >
+        Unmanifested shipments{' '}
+        {isLoadingShipments ? (
+          <Shimmer width={32} height={22} />
         ) : (
-          <div style={{ width: '100%', overflowX: 'auto' }}>
-            <div style={{ minWidth: '950px', width: '100%' }}>
-              <Table
-                data={scanForms}
-                columns={[
-                  {
-                    title: 'Date',
-                    render: (row) => (
-                      <Text size='small'>
-                        {new Date(row.created_at).toLocaleDateString('en-US', {
-                          day: 'numeric',
-                          month: 'short',
-                          year: 'numeric',
-                          hour: '2-digit',
-                          minute: '2-digit',
-                        })}
-                      </Text>
-                    ),
-                    width: '180px',
-                  },
-                  {
-                    title: 'SCAN Form ID',
-                    render: (row) => (
-                      <div
-                        style={{
-                          minWidth: 0,
-                          maxWidth: '340px',
-                          overflow: 'hidden',
-                          textOverflow: 'ellipsis',
-                          whiteSpace: 'nowrap',
-                        }}
-                      >
-                        <Text weight='bold' size='small' ellipsis title={row.easypost_scan_form_id}>
-                          {row.easypost_scan_form_id}
-                        </Text>
-                      </div>
-                    ),
-                    width: '350px',
-                  },
-                  {
-                    title: 'Shipments',
-                    render: (row) => (
-                      <Text size='small'>
-                        {row.shipment_count} {row.shipment_count === 1 ? 'item' : 'items'}
-                      </Text>
-                    ),
-                    width: '120px',
-                  },
-                  {
-                    title: 'Status',
-                    render: (row) => (
-                      <Badge skin={row.status === 'created' ? 'success' : 'danger'} size='small'>
-                        {row.status.toUpperCase()}
-                      </Badge>
-                    ),
-                    width: '120px',
-                  },
-                  {
-                    title: 'Actions',
-                    render: (row) => (
-                      <Button
-                        size='tiny'
-                        priority='secondary'
-                        disabled={!row.form_url}
-                        onClick={() => row.form_url && window.open(row.form_url, '_blank')}
-                      >
-                        Download Document
-                      </Button>
-                    ),
-                    width: '180px',
-                  },
-                ]}
-              >
-                <Table.Content />
-              </Table>
-            </div>
-          </div>
+          <strong className='ep-count'>{readyParcelCount}</strong>
         )}
-      </Card>
-    </Box>
+        {!isLoadingShipments && !readyParcelCount && 'No purchased labels are waiting to be added to a SCAN form.'}
+      </Panel>
+      <DataTable
+        rows={scanForms}
+        noun='form'
+        title='End-of-day SCAN form history'
+        icon='History'
+        description='Find previously created manifests and reprint them for carrier pickup.'
+        loading={isLoadingManifests}
+        empty={
+          !scanForms.length ? (
+            <div className='ep-body ep-empty'>
+              <Icon name='History' />
+              <div>No SCAN forms yet</div>
+              <small>Forms you create will appear here.</small>
+            </div>
+          ) : null
+        }
+        columns={[
+          { title: 'Date', render: (r) => new Date(r.created_at).toLocaleString('en-US') },
+          { title: 'SCAN form ID', kind: 'id', render: (r) => r.easypost_scan_form_id },
+          { title: 'Shipments', render: (r) => r.shipment_count },
+          {
+            title: 'Status',
+            kind: 'status',
+            render: (r) => <Status tone={r.status === 'created' ? 'success' : 'danger'}>{r.status}</Status>,
+          },
+          {
+            title: 'Actions',
+            kind: 'action',
+            render: (r) => (
+              <button disabled={!r.form_url} onClick={() => r.form_url && window.open(r.form_url, '_blank')}>
+                Download document
+              </button>
+            ),
+          },
+        ]}
+      />
+    </>
   );
 }

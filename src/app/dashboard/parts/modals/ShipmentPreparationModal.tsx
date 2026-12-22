@@ -1,22 +1,8 @@
 'use client';
 
-import React, { useState, useEffect, useCallback } from 'react';
-import {
-  Modal,
-  CustomModalLayout,
-  FormField,
-  Input,
-  Dropdown,
-  Box,
-  Text,
-  Badge,
-  Button,
-  Card,
-  Layout,
-  Cell,
-  Loader,
-  Divider,
-} from '@wix/design-system';
+import React, { useState, useEffect, useCallback, useLayoutEffect } from 'react';
+import { Icon } from '../PageHeader';
+import { useMerchantSettings } from '@/app/client-hooks/merchant-settings';
 import { useCreateShipment } from '@/app/client-hooks/shipments';
 import { useBuyLabel } from '@/app/client-hooks/labels';
 import { useSDK } from '@/app/utils/wix-sdk.client-only';
@@ -30,10 +16,68 @@ import {
   formatPriceDisplay,
   OrderShippingChoice,
 } from '@/app/utils/rate-matcher';
-import { QuotaExceededUpgradeModal } from '@/app/dashboard/parts/modals/QuotaExceededUpgradeModal';
-import { EasyPostRate, EasyPostShipment } from '@/app/types/easypost.model';
+import { useSubscriptionSummary } from '@/app/client-hooks/subscriptions';
+import { SUBSCRIPTION_PLANS } from '@/app/types/subscription.model';
+import { utc } from '@/app/utils/wix-checkout';
+import { EasyPostRate } from '@/app/types/easypost.model';
+import type { CarrierRateIssue } from '@/app/utils/easypost-client';
+
+function spinCloseIcon(event: React.MouseEvent<HTMLButtonElement>) {
+  if (!window.matchMedia('(hover: hover) and (prefers-reduced-motion: no-preference)').matches) return;
+  const icon = event.currentTarget.querySelector('.ep-icon');
+  if (!icon || icon.getAnimations().length) return;
+  icon.animate(
+    [{ transform: 'rotate(0deg)' }, { transform: 'rotate(360deg)' }],
+    { duration: 800, easing: 'ease-in-out', iterations: 1 },
+  );
+}
+
+function ScrollDown({ label, column }: { label: string; column: number }) {
+  const button = React.useRef<HTMLButtonElement>(null);
+  const [available, setAvailable] = useState(false);
+  useEffect(() => {
+    const panel = button.current?.previousElementSibling;
+    if (!panel) return;
+    const update = () => setAvailable(panel.scrollHeight - panel.clientHeight - panel.scrollTop > 2);
+    const resize = new ResizeObserver(update);
+    const observeSize = () => {
+      resize.disconnect();
+      resize.observe(panel);
+      Array.from(panel.children).forEach((child) => resize.observe(child));
+      update();
+    };
+    observeSize();
+    const changes = new MutationObserver(observeSize);
+    changes.observe(panel, { childList: true, subtree: true, characterData: true });
+    panel.addEventListener('scroll', update, { passive: true });
+    return () => {
+      changes.disconnect();
+      resize.disconnect();
+      panel.removeEventListener('scroll', update);
+    };
+  }, []);
+  return (
+    <button
+      ref={button}
+      type='button'
+      aria-label={label}
+      hidden={!available}
+      className='ep-panel-down'
+      style={{ gridColumn: column }}
+      onClick={() => {
+        const panel = button.current?.previousElementSibling;
+        panel?.scrollBy({ top: panel.clientHeight * 0.75, behavior: 'auto' });
+      }}
+    >
+      <svg aria-hidden='true' width='20' height='20' viewBox='0 0 24 24' fill='none'>
+        <path d='m6 9 6 6 6-6' stroke='currentColor' strokeWidth='2' strokeLinecap='round' strokeLinejoin='round' />
+      </svg>
+    </button>
+  );
+}
 
 export interface ShipmentModalOrder {
+  _createdDate?: string | Date;
   _id?: string;
   id?: string;
   number?: string;
@@ -160,16 +204,49 @@ export interface ShipmentModalOrder {
   }>;
 }
 
+const matchLabels = {
+  EXACT_ID: 'Matches the checkout rate',
+  CARRIER_SERVICE: 'Customer’s choice',
+  SERVICE_NAME: 'Matches the checkout service',
+  PRICE_MATCH: 'Matches the checkout price',
+  FALLBACK_LOWEST: 'No checkout match. Lowest price suggested.',
+};
+
+function RateSkeleton() {
+  return (
+    <div aria-hidden='true'>
+      {[72, 90, 62, 80].map((width) => (
+        <div className='ep-rate-skeleton' key={width}>
+          <i className='ep-shimmer ep-radio-placeholder' />
+          <span>
+            <i className='ep-shimmer' style={{ width: width + '%' }} />
+            <i className='ep-shimmer ep-estimate-placeholder' />
+          </span>
+          <i className='ep-shimmer ep-price-placeholder' />
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function validMeasurement(value: string) {
+  return /^([0-9]+(\.[0-9]*)?|\.[0-9]+)$/.test(value.trim()) && Number.isFinite(Number(value)) && Number(value) > 0;
+}
+
 export function ShipmentPreparationModal({
   isOpen,
   onClose,
   order,
+  onPurchased,
   onNavigateToSettings,
+  onNavigateToBilling,
 }: {
   isOpen: boolean;
   onClose: () => void;
   order: ShipmentModalOrder | null;
+  onPurchased: () => void;
   onNavigateToSettings?: () => void;
+  onNavigateToBilling?: () => void;
 }) {
   const {
     dashboard: { showToast },
@@ -197,19 +274,30 @@ export function ShipmentPreparationModal({
   const [shippingChoice, setShippingChoice] = useState<OrderShippingChoice | null>(null);
 
   // Live Carrier Rates State
-  const [isFetchingRates, setIsFetchingRates] = useState(false);
+  const [isFetchingRates, setIsFetchingRates] = useState(true);
   const [fetchError, setFetchError] = useState<string | null>(null);
   const [isCredentialsError, setIsCredentialsError] = useState(false);
-  const [currentShipment, setCurrentShipment] = useState<EasyPostShipment | null>(null);
+  const [currentShipment, setCurrentShipment] = useState<{
+    id: string;
+    quoteToken: string;
+    rateIssues: CarrierRateIssue[];
+  } | null>(null);
   const [rates, setRates] = useState<EasyPostRate[]>([]);
   const [selectedRateId, setSelectedRateId] = useState<string | null>(null);
-  const [matchedRate, setMatchedRate] = useState<EasyPostRate | null>(null);
-  const [matchExplanation, setMatchExplanation] = useState<string | null>(null);
-
+  const dialog = React.useRef<HTMLDialogElement>(null);
+  const { data: settings } = useMerchantSettings();
+  const [apt, setApt] = useState('');
+  const [attempted, setAttempted] = useState(false);
+  const [calculated, setCalculated] = useState(false);
+  const [autoQuoteOrder, setAutoQuoteOrder] = useState<ShipmentModalOrder | null>(null);
+  const quoteVersion = React.useRef(0);
   // Purchasing & Success state
   const [isBuying, setIsBuying] = useState(false);
-  const [purchasedLabel, setPurchasedLabel] = useState<any>(null);
-  const [isQuotaModalOpen, setIsQuotaModalOpen] = useState(false);
+  const [quotaRejected, setQuotaRejected] = useState(false);
+  const { data: subscriptionSummary, dataUpdatedAt, refetch: refreshSubscription } = useSubscriptionSummary();
+  useEffect(() => {
+    if (subscriptionSummary && !subscriptionSummary.isExhausted) setQuotaRejected(false);
+  }, [dataUpdatedAt, subscriptionSummary]);
 
   const handleNavigateToSettings = () => {
     onClose();
@@ -225,14 +313,16 @@ export function ShipmentPreparationModal({
 
   // Sync recipient, address, cartonization, and checkout choice from Wix Order schema
   useEffect(() => {
+    quoteVersion.current++;
+    setAutoQuoteOrder(isOpen ? order : null);
     if (!order || !isOpen) return;
 
-    setPurchasedLabel(null);
+    setAttempted(false);
+    setCalculated(false);
+    setIsFetchingRates(false);
     setCurrentShipment(null);
     setRates([]);
     setSelectedRateId(null);
-    setMatchedRate(null);
-    setMatchExplanation(null);
     setFetchError(null);
     setIsCredentialsError(false);
 
@@ -241,6 +331,7 @@ export function ShipmentPreparationModal({
     setRecipientName(parsed.name);
     setRecipientPhone(parsed.phone);
     setAddressLine(parsed.street1);
+    setApt(parsed.street2);
     setCity(parsed.city);
     setState(parsed.state);
     setZip(parsed.zip);
@@ -275,57 +366,32 @@ export function ShipmentPreparationModal({
 
   // Query live carrier rates for destination & parcel
   const fetchLiveRates = useCallback(
-    async (
-      overrideDest?: { street1: string; city: string; state: string; zip: string; country: string },
-      overrideParcel?: { length: string; width: string; height: string; weight: string },
-      overrideRecipient?: { name?: string; phone?: string; email?: string },
-    ) => {
+    async () => {
       if (!order) return;
-
-      const effectiveStreet = overrideDest ? overrideDest.street1 : addressLine;
-      const effectiveCity = overrideDest ? overrideDest.city : city;
-      const effectiveZip = overrideDest ? overrideDest.zip : zip;
-      const effectiveState = overrideDest ? overrideDest.state : state;
-      const effectiveCountry = overrideDest ? overrideDest.country : country;
-
-      if (!effectiveStreet.trim() || !effectiveCity.trim() || !effectiveZip.trim()) {
-        setFetchError('Destination street address, city, and postal code are required to calculate carrier rates.');
-        return;
-      }
-
+      const version = ++quoteVersion.current;
+      setCurrentShipment(null);
+      setCalculated(true);
+      setRates([]);
+      setSelectedRateId(null);
+      setIsCredentialsError(false);
       setIsFetchingRates(true);
       setFetchError(null);
 
       try {
-        const destCountry = (effectiveCountry || 'US').trim().toUpperCase();
-        const destState = normalizeStateCode(effectiveState, destCountry);
+        const destCountry = (country || 'US').trim().toUpperCase();
+        const destState = normalizeStateCode(state, destCountry);
         const effectiveOrderId = order._id || order.id || '';
         const orderNumber = order.number || effectiveOrderId.slice(0, 8);
 
         const currentChoice = extractOrderShippingChoice(order);
-        const lVal = parseFloat(overrideParcel ? overrideParcel.length : length) || 11;
-        const wVal = parseFloat(overrideParcel ? overrideParcel.width : width) || 8.5;
-        const hVal = parseFloat(overrideParcel ? overrideParcel.height : height) || 5.5;
-        const wtVal = parseFloat(overrideParcel ? overrideParcel.weight : weight) || 16.0;
+        const wtVal = Number(weight);
 
         // Resolve real recipient name and phone without empty-closure regression
         const currentRecipient = extractOrderRecipient(order);
-        const effectiveName = (
-          overrideRecipient?.name ||
-          recipientName ||
-          currentRecipient.name ||
-          'Valued Customer'
-        ).trim();
-
-        const effectivePhone = (
-          overrideRecipient?.phone ||
-          recipientPhone ||
-          currentRecipient.phone ||
-          '5555555555'
-        ).trim();
+        const effectiveName = (recipientName || currentRecipient.name || 'Valued Customer').trim();
+        const effectivePhone = (recipientPhone || currentRecipient.phone || '5555555555').trim();
 
         const effectiveEmail = (
-          overrideRecipient?.email ||
           order.buyerInfo?.email ||
           (order as any)?.buyerContactDetails?.email ||
           currentRecipient.email ||
@@ -337,18 +403,19 @@ export function ShipmentPreparationModal({
           orderNumber,
           recipient: {
             name: effectiveName,
-            street1: effectiveStreet.trim(),
-            city: effectiveCity.trim(),
+            street1: addressLine.trim(),
+            street2: apt.trim() || undefined,
+            city: city.trim(),
             state: destState,
-            zip: effectiveZip.trim(),
+            zip: zip.trim(),
             country: destCountry,
             phone: effectivePhone,
             email: effectiveEmail,
           },
           parcel: {
-            length: lVal,
-            width: wVal,
-            height: hVal,
+            length: Number(length),
+            width: Number(width),
+            height: Number(height),
             weight: wtVal,
           },
           items: (order.lineItems || []).map((item: any, idx: number) => ({
@@ -362,26 +429,25 @@ export function ShipmentPreparationModal({
           shippingChoice: currentChoice,
         });
 
+        if (version !== quoteVersion.current) return;
         setCurrentShipment(shipment);
         const returnedRates = shipment.rates || [];
         setRates(returnedRates);
 
         if (returnedRates.length === 0) {
-          throw new Error('No carrier rates returned by EasyPost for this destination.');
+          setFetchError('No rates available. Check the shipping details and recalculate rates.');
+          return;
         }
 
         // Match rate with customer's checkout choice
         const match = matchRateWithCheckoutChoice(returnedRates, currentChoice);
         if (match) {
           setSelectedRateId(match.matchedRate.id);
-          setMatchedRate(match.matchedRate);
-          setMatchExplanation(match.explanation);
         } else {
           setSelectedRateId(returnedRates[0].id);
-          setMatchedRate(returnedRates[0]);
-          setMatchExplanation('Defaulted to lowest carrier rate');
         }
       } catch (err: any) {
+        if (version !== quoteVersion.current) return;
         console.error('Fetch live rates error:', err);
         const errMsg = err?.message || 'Failed to fetch carrier rates';
         const isCreds =
@@ -399,12 +465,13 @@ export function ShipmentPreparationModal({
           setFetchError(errMsg);
         }
       } finally {
-        setIsFetchingRates(false);
+        if (version === quoteVersion.current) setIsFetchingRates(false);
       }
     },
     [
       order,
       addressLine,
+      apt,
       city,
       state,
       zip,
@@ -419,40 +486,26 @@ export function ShipmentPreparationModal({
     ],
   );
 
-  // Auto-fetch carrier rates when modal opens with valid destination
+  // Request rates once after the order fields have populated.
   useEffect(() => {
-    if (!isOpen || !order) return;
-
-    const parsed = extractOrderRecipient(order);
-    if (parsed.street1 && parsed.city && parsed.zip) {
-      const packed = packItemsForEasyPost(order.lineItems || [], {
-        weightUnit: order.weightUnit,
-      });
-
-      void fetchLiveRates(
-        {
-          street1: parsed.street1,
-          city: parsed.city,
-          state: parsed.state,
-          zip: parsed.zip,
-          country: parsed.country || 'US',
-        },
-        {
-          length: String(packed.parcel.length),
-          width: String(packed.parcel.width),
-          height: String(packed.parcel.height),
-          weight: String(packed.parcel.weight),
-        },
-        {
-          name: parsed.name,
-          phone: parsed.phone,
-          email: parsed.email,
-        },
-      );
+    if (!isOpen || !order || autoQuoteOrder !== order) return;
+    setAutoQuoteOrder(null);
+    if (
+      ![addressLine, city, state, zip].every((value) => value.trim()) ||
+      ![length, width, height, weight].every(validMeasurement)
+    ) {
+      setAttempted(true);
+      return;
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isOpen, order]);
+    void fetchLiveRates();
+  }, [isOpen, order, autoQuoteOrder, addressLine, city, state, zip, length, width, height, weight, fetchLiveRates]);
 
+  useLayoutEffect(() => {
+    const el = dialog.current;
+    if (!el || !isOpen) return;
+    el.showModal();
+    return () => el.close();
+  }, [isOpen]);
   if (!order || !isOpen) return null;
 
   const handlePackagePresetSelect = (code: string) => {
@@ -505,19 +558,13 @@ export function ShipmentPreparationModal({
 
     setIsBuying(true);
     try {
-      const chosenRate = rates.find((r) => r.id === selectedRateId);
       const purchased = await buyLabel({
         shipmentId: currentShipment.id,
+        quoteToken: currentShipment.quoteToken,
         rateId: selectedRateId,
       });
 
-      setPurchasedLabel({
-        ...purchased,
-        carrier: chosenRate?.carrier || purchased.carrier,
-        service: chosenRate?.service || purchased.service,
-        rate_amount: chosenRate ? parseFloat(chosenRate.rate) : purchased.rate_amount,
-      });
-
+      onPurchased();
       showToast({
         message: `Postage label purchased! Tracking: ${purchased.tracking_code || 'Generated'}`,
         type: 'success',
@@ -529,12 +576,9 @@ export function ShipmentPreparationModal({
     } catch (err: any) {
       console.error('Label purchase error:', err);
       const errMsg = err?.message || 'Unknown error';
-      if (
-        errMsg.includes('MONTHLY_LABEL_QUOTA_EXCEEDED') ||
-        errMsg.toLowerCase().includes('quota') ||
-        errMsg.toLowerCase().includes('limit reached')
-      ) {
-        setIsQuotaModalOpen(true);
+      if (err?.code === 'MONTHLY_LABEL_QUOTA_EXCEEDED') {
+        setQuotaRejected(true);
+        void refreshSubscription();
       } else {
         showToast({
           message: `Failed to purchase label: ${errMsg}`,
@@ -547,424 +591,305 @@ export function ShipmentPreparationModal({
   };
 
   const selectedRate = rates.find((r) => r.id === selectedRateId);
-  const customerPaidDisplay = formatPriceDisplay(shippingChoice?.cost?.price ?? shippingChoice?.amount);
-
-  // 1. Success view
-  if (purchasedLabel) {
+  const test = settings?.environment === 'TEST';
+  const remaining = subscriptionSummary?.remainingLabels;
+  const quotaReached =
+    !test && (quotaRejected || (settings?.environment === 'PRODUCTION' && subscriptionSummary?.isExhausted === true));
+  const lowQuota = settings?.environment === 'PRODUCTION' && remaining !== undefined && remaining >= 0 && remaining < 4;
+  const plan = subscriptionSummary && SUBSCRIPTION_PLANS[subscriptionSummary.subscription.planType];
+  const viewPlans = () => {
+    onClose();
+    if (onNavigateToBilling) onNavigateToBilling();
+    else {
+      const url = new URL(window.location.href);
+      url.searchParams.set('tab', 'billing');
+      window.location.assign(url.href);
+    }
+  };
+  const origin = settings?.merchantLocation;
+  const from = [origin?.city, [origin?.state, origin?.zip].filter(Boolean).join(' ')].filter(Boolean).join(', ');
+  const errors = new Map<string, string>();
+  const loadingRates = isFetchingRates || autoQuoteOrder === order;
+  const busy = isBuying || loadingRates;
+  function field(label: string, value: string, set: (v: string) => void, required = false, unit = '') {
+    if (required && !value.trim()) errors.set(label, 'Required');
+    else if (unit && !validMeasurement(value)) errors.set(label, 'Enter a positive number');
+    const error = attempted && errors.get(label);
     return (
-      <Modal isOpen={isOpen} onRequestClose={onClose} shouldCloseOnOverlayClick={true}>
-        <CustomModalLayout
-          title='Postage Label Purchased Successfully!'
-          primaryButtonText='Print / View Label'
-          primaryButtonOnClick={() => {
-            if (purchasedLabel.label_url) {
-              window.open(purchasedLabel.label_url, '_blank');
-            }
-          }}
-          secondaryButtonText='Done'
-          secondaryButtonOnClick={onClose}
-          onCloseButtonClick={onClose}
-          width='600px'
-        >
-          <Box direction='vertical' gap='SP4' align='center'>
-            <Badge skin='success' size='medium'>
-              Postage Ready
-            </Badge>
-            <Text weight='bold' size='medium'>
-              Order #{order.number || (order._id || order.id || '').slice(0, 8)} is fulfilled!
-            </Text>
-            <Card>
-              <Card.Content>
-                <Box direction='vertical' gap='SP2'>
-                  <Box direction='horizontal' align='space-between'>
-                    <Text secondary>Tracking Number:</Text>
-                    <Text weight='bold'>{purchasedLabel.tracking_code || 'Generated'}</Text>
-                  </Box>
-                  <Box direction='horizontal' align='space-between'>
-                    <Text secondary>Carrier & Service:</Text>
-                    <Text weight='bold'>{formatCarrierService(purchasedLabel.carrier, purchasedLabel.service)}</Text>
-                  </Box>
-                  <Box direction='horizontal' align='space-between'>
-                    <Text secondary>Postage Cost:</Text>
-                    <Text weight='bold'>
-                      ${(Number(purchasedLabel.rate_amount) || 0).toFixed(2)} {purchasedLabel.rate_currency || 'USD'}
-                    </Text>
-                  </Box>
-                </Box>
-              </Card.Content>
-            </Card>
-            <Text size='small' secondary>
-              The label has been saved to your database and can be reprinted anytime from the Orders tab.
-            </Text>
-          </Box>
-        </CustomModalLayout>
-      </Modal>
+      <label>
+        {label}
+        {label === 'Street address' ? ' *' : ''}
+        <span>
+          <input
+            value={value}
+            aria-label={label}
+            aria-required={required}
+            aria-invalid={!!error}
+            aria-describedby={error ? label.replaceAll(' ', '-') + '-error' : undefined}
+            inputMode={unit ? 'decimal' : undefined}
+            onChange={(e) => {
+              set(e.target.value);
+              if (unit === 'in') setPackagePreset('custom');
+            }}
+          />
+          {unit && <small>{unit}</small>}
+        </span>
+        {error && <em id={label.replaceAll(' ', '-') + '-error'}>{error}</em>}
+      </label>
     );
   }
-
-  // 2. Fulfill & Rate Selection View
+  const form = (
+    <fieldset
+      disabled={busy}
+      onChange={() => {
+        setCurrentShipment(null);
+        setRates([]);
+        setSelectedRateId(null);
+        setFetchError(null);
+      }}
+    >
+      <h3>
+        <Icon name='User' />
+        Recipient &amp; address
+      </h3>
+      <div>
+        {field('Full name', recipientName, setRecipientName)}
+        {field('Phone', recipientPhone, setRecipientPhone)}
+      </div>
+      <div className='ep-address'>
+        {field('Street address', addressLine, setAddressLine, true)}
+        {field('Apt / suite', apt, setApt)}
+      </div>
+      <div className='ep-city'>
+        {field('City', city, setCity, true)}
+        {field('State', state, setState, true)}
+        {field('Postal code', zip, setZip, true)}
+        {field('Country', country, (v) => setCountry(v.toUpperCase()))}
+      </div>
+      <hr />
+      <h3>
+        <Icon name='Pkg' />
+        Package
+      </h3>
+      <div className='ep-preset'>
+        <label>
+          Package preset
+          <select value={packagePreset} onChange={(e) => handlePackagePresetSelect(e.target.value)}>
+            <option value='box-small'>Small box</option>
+            <option value='box-medium'>Medium box</option>
+            <option value='box-large'>Large box</option>
+            <option value='envelope-flat'>Flat-rate envelope</option>
+            <option value='custom'>Custom</option>
+          </select>
+        </label>
+        {field('Weight', weight, setWeight, true, 'oz')}
+      </div>
+      <div className='ep-dims'>
+        {field('Length', length, setLength, true, 'in')}
+        {field('Width', width, setWidth, true, 'in')}
+        {field('Height', height, setHeight, true, 'in')}
+      </div>
+    </fieldset>
+  );
+  const handleCalculateRates = () => {
+    setAttempted(true);
+    if (errors.size) {
+      requestAnimationFrame(() => dialog.current?.querySelector<HTMLInputElement>('[aria-invalid=true]')?.focus());
+      return;
+    }
+    void fetchLiveRates();
+  };
+  const lowest = Math.min(...rates.map((r) => Number(r.rate)));
+  const estimate = (r: EasyPostRate) => {
+    const days = r.delivery_days || r.est_delivery_days;
+    return days ? 'Est. ' + days + ' business day' + (days === 1 ? '' : 's') : 'Estimate unavailable';
+  };
+  const price = (r: EasyPostRate) => formatPriceDisplay(r.rate);
+  const title = (r: EasyPostRate) => formatCarrierService(r.carrier, r.service);
+  const ordered = [...rates].sort((a, b) => Number(a.rate) - Number(b.rate));
+  const match = matchRateWithCheckoutChoice(rates, shippingChoice);
+  if (match) {
+    const i = ordered.findIndex((r) => r.id === match.matchedRate.id);
+    if (i > 0) ordered.unshift(...ordered.splice(i, 1));
+  }
   return (
-    <Modal isOpen={isOpen} onRequestClose={onClose} shouldCloseOnOverlayClick={false}>
-      <CustomModalLayout
-        title={`Fulfill Order #${order.number || (order._id || order.id || '').slice(0, 8)} with EasyPost`}
-        primaryButtonText={
-          isBuying
-            ? 'Purchasing Postage...'
-            : isFetchingRates
-              ? 'Calculating Rates...'
-              : isCredentialsError
-                ? 'Go to Carrier & API Settings'
-                : selectedRate
-                  ? `Buy Label: ${selectedRate.carrier} ${selectedRate.service} ($${(parseFloat(String(selectedRate.rate || '0')) || 0).toFixed(2)})`
-                  : 'Calculate Live Rates'
-        }
-        primaryButtonOnClick={
-          isCredentialsError ? handleNavigateToSettings : selectedRate ? handleBuySelectedLabel : () => fetchLiveRates()
-        }
-        primaryButtonProps={{ disabled: isBuying || isFetchingRates }}
-        secondaryButtonText='Cancel'
-        secondaryButtonOnClick={onClose}
-        secondaryButtonProps={{ disabled: isBuying || isFetchingRates }}
-        onCloseButtonClick={onClose}
-        width='720px'
-      >
-        <Box direction='vertical' gap='SP4'>
-          {/* Customer Checkout Selection Card */}
-          <Card>
-            <Card.Content>
-              <Box direction='horizontal' align='space-between' verticalAlign='middle'>
-                <Box direction='vertical' gap='SP1'>
-                  <Box direction='horizontal' gap='SP2' verticalAlign='middle'>
-                    <Badge skin='premium' size='small'>
-                      Customer Checkout Selection
-                    </Badge>
-                    <Text weight='bold'>{shippingChoice?.title || 'Standard Shipping'}</Text>
-                  </Box>
-                  <Text size='small' secondary>
-                    {shippingChoice?.deliveryTime
-                      ? `Delivery estimate: ${shippingChoice.deliveryTime}`
-                      : 'Delivery service selected by customer at checkout'}
-                  </Text>
-                </Box>
-                <Box direction='vertical' align='right'>
-                  <Text size='tiny' secondary>
-                    Customer Paid
-                  </Text>
-                  <Text weight='bold' size='medium'>
-                    {customerPaidDisplay}
-                  </Text>
-                </Box>
-              </Box>
-            </Card.Content>
-          </Card>
-
-          {/* Section 1: Destination Address */}
-          <Box direction='vertical' gap='SP1'>
-            <Text weight='bold' size='medium'>
-              Destination / Recipient Address
-            </Text>
-            <Text size='small' secondary>
-              Extracted from Wix Order. You can review or edit before requesting carrier rates.
-            </Text>
-          </Box>
-
-          <Layout>
-            <Cell span={7}>
-              <FormField label='Recipient Name'>
-                <Input
-                  value={recipientName}
-                  onChange={(e) => setRecipientName(e.target.value)}
-                  placeholder='e.g. John Doe'
-                />
-              </FormField>
-            </Cell>
-            <Cell span={5}>
-              <FormField label='Phone'>
-                <Input
-                  value={recipientPhone}
-                  onChange={(e) => setRecipientPhone(e.target.value)}
-                  placeholder='e.g. 555-555-5555'
-                />
-              </FormField>
-            </Cell>
-            <Cell span={12}>
-              <FormField label='Street Address'>
-                <Input
-                  value={addressLine}
-                  onChange={(e) => setAddressLine(e.target.value)}
-                  placeholder='e.g. 123 Main St, Apt 4B'
-                />
-              </FormField>
-            </Cell>
-            <Cell span={4}>
-              <FormField label='City'>
-                <Input value={city} onChange={(e) => setCity(e.target.value)} placeholder='e.g. San Francisco' />
-              </FormField>
-            </Cell>
-            <Cell span={3}>
-              <FormField label='State / Province'>
-                <Input value={state} onChange={(e) => setState(e.target.value)} placeholder='e.g. CA' />
-              </FormField>
-            </Cell>
-            <Cell span={3}>
-              <FormField label='Postal Code'>
-                <Input value={zip} onChange={(e) => setZip(e.target.value)} placeholder='e.g. 94105' />
-              </FormField>
-            </Cell>
-            <Cell span={2}>
-              <FormField label='Country'>
-                <Input value={country} onChange={(e) => setCountry(e.target.value.toUpperCase())} placeholder='US' />
-              </FormField>
-            </Cell>
-          </Layout>
-
-          <Divider />
-
-          {/* Section 2: Parcel Dimensions & Preset */}
-          <Box direction='horizontal' align='space-between' verticalAlign='middle'>
-            <Box direction='vertical' gap='SP1'>
-              <Text weight='bold' size='medium'>
-                Package & Parcel Dimensions
-              </Text>
-              <Text size='small' secondary>
-                Auto-calculated using cartonization for this order&apos;s line items.
-              </Text>
-            </Box>
-            <Button
-              size='small'
-              priority='secondary'
-              onClick={() => fetchLiveRates()}
-              disabled={isFetchingRates || isBuying}
-            >
-              Recalculate Rates
-            </Button>
-          </Box>
-
-          <Layout>
-            <Cell span={12}>
-              <FormField label='Package Preset'>
-                <Dropdown
-                  selectedId={packagePreset}
-                  options={[
-                    { id: 'box-small', value: 'Small Box (6 x 6 x 4 in)' },
-                    { id: 'box-medium', value: 'Medium Box (11 x 8.5 x 5.5 in)' },
-                    { id: 'box-large', value: 'Large Box (12 x 12 x 8 in)' },
-                    { id: 'envelope-flat', value: 'Flat Rate Envelope (12.5 x 9.5 x 0.75 in)' },
-                    { id: 'custom', value: 'Custom Dimensions' },
-                  ]}
-                  onSelect={(option) => handlePackagePresetSelect(option.id as string)}
-                />
-              </FormField>
-            </Cell>
-
-            <Cell span={3}>
-              <FormField label='Length (in)'>
-                <Input
-                  value={length}
-                  onChange={(e) => {
-                    setLength(e.target.value);
-                    setRates([]);
-                  }}
-                  type='number'
-                />
-              </FormField>
-            </Cell>
-            <Cell span={3}>
-              <FormField label='Width (in)'>
-                <Input
-                  value={width}
-                  onChange={(e) => {
-                    setWidth(e.target.value);
-                    setRates([]);
-                  }}
-                  type='number'
-                />
-              </FormField>
-            </Cell>
-            <Cell span={3}>
-              <FormField label='Height (in)'>
-                <Input
-                  value={height}
-                  onChange={(e) => {
-                    setHeight(e.target.value);
-                    setRates([]);
-                  }}
-                  type='number'
-                />
-              </FormField>
-            </Cell>
-            <Cell span={3}>
-              <FormField label='Weight (oz)'>
-                <Input
-                  value={weight}
-                  onChange={(e) => {
-                    setWeight(e.target.value);
-                    setRates([]);
-                  }}
-                  type='number'
-                />
-              </FormField>
-            </Cell>
-          </Layout>
-
-          <Divider />
-
-          {/* Section 3: Live Carrier Rates Selection */}
-          <Box direction='vertical' gap='SP2'>
-            <Box direction='horizontal' align='space-between' verticalAlign='middle'>
-              <Text weight='bold' size='medium'>
-                Live Carrier Rates & Label Selection
-              </Text>
-              {matchExplanation && (
-                <Text size='tiny' secondary>
-                  {matchExplanation}
-                </Text>
-              )}
-            </Box>
-
-            {isFetchingRates && (
-              <Box height='100px' align='center' verticalAlign='middle' direction='vertical' gap='SP2'>
-                <Loader size='small' />
-                <Text size='small' secondary>
-                  Fetching real-time carrier rates from EasyPost...
-                </Text>
-              </Box>
-            )}
-
-            {fetchError && !isFetchingRates && (
-              <Card>
-                <Card.Content>
-                  {isCredentialsError ? (
-                    <Box direction='vertical' gap='SP3' align='center' padding='SP2'>
-                      <Badge skin='warning' size='medium'>
-                        Setup Required
-                      </Badge>
-                      <Box direction='vertical' gap='SP1' align='center'>
-                        <Text weight='bold' size='medium'>
-                          EasyPost API Credentials Missing or Invalid
-                        </Text>
-                        <Text size='small' secondary style={{ textAlign: 'center', maxWidth: '480px' }}>
-                          To calculate live shipping rates and print postage labels, please configure a valid EasyPost
-                          API key in Carrier &amp; API Settings.
-                        </Text>
-                      </Box>
-                      <Box direction='horizontal' gap='SP2'>
-                        <Button size='small' priority='primary' onClick={handleNavigateToSettings}>
-                          Go to Carrier &amp; API Settings
-                        </Button>
-                        <Button size='small' priority='secondary' onClick={() => fetchLiveRates()}>
-                          Retry Calculating Rates
-                        </Button>
-                      </Box>
-                    </Box>
-                  ) : (
-                    <Box direction='vertical' gap='SP2' align='center'>
-                      <Text skin='error' size='small'>
-                        {fetchError}
-                      </Text>
-                      <Box direction='horizontal' gap='SP2'>
-                        <Button size='small' priority='secondary' onClick={() => fetchLiveRates()}>
-                          Retry Calculating Rates
-                        </Button>
-                        <Button size='small' priority='tertiary' onClick={handleNavigateToSettings}>
-                          Carrier &amp; API Settings
-                        </Button>
-                      </Box>
-                    </Box>
-                  )}
-                </Card.Content>
-              </Card>
-            )}
-
-            {!isFetchingRates && !fetchError && rates.length === 0 && (
-              <Box height='80px' align='center' verticalAlign='middle' direction='vertical' gap='SP2'>
-                <Text size='small' secondary>
-                  Click calculate to retrieve carrier rates for this parcel.
-                </Text>
-                <Button size='small' priority='secondary' onClick={() => fetchLiveRates()}>
-                  Calculate Rates
-                </Button>
-              </Box>
-            )}
-
-            {!isFetchingRates && rates.length > 0 && (
-              <Box direction='vertical' gap='SP2'>
-                {rates.map((rate) => {
-                  const isSelected = rate.id === selectedRateId;
-                  const isMatched = matchedRate?.id === rate.id;
-                  const parsedRate = parseFloat(String(rate.rate || '0'));
-                  const rateCost = (!isNaN(parsedRate) ? parsedRate : 0).toFixed(2);
-
-                  return (
-                    <div
-                      key={rate.id}
-                      onClick={() => setSelectedRateId(rate.id)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' || e.key === ' ') {
-                          setSelectedRateId(rate.id);
-                        }
-                      }}
-                      role='button'
-                      tabIndex={0}
-                      style={{ cursor: 'pointer', outline: 'none' }}
-                    >
-                      <Box
-                        direction='horizontal'
-                        align='space-between'
-                        verticalAlign='middle'
-                        padding='SP2 SP3'
-                        border={isSelected ? '2px solid #0055ff' : '1px solid #dfe5eb'}
-                        backgroundColor={isSelected ? '#f0f6ff' : '#ffffff'}
-                        borderRadius='8px'
-                      >
-                        <Box direction='vertical' gap='SP1'>
-                          <Box direction='horizontal' gap='SP2' verticalAlign='middle'>
-                            <Text weight={isSelected ? 'bold' : 'normal'}>
-                              {formatCarrierService(rate.carrier, rate.service)}
-                            </Text>
-                            {isMatched && (
-                              <Badge skin='success' size='small'>
-                                ✓ Selected at Checkout
-                              </Badge>
-                            )}
-                          </Box>
-                          <Text size='tiny' secondary>
-                            {rate.delivery_days
-                              ? `Estimated ${rate.delivery_days} business day${rate.delivery_days > 1 ? 's' : ''}`
-                              : 'Standard delivery'}
-                          </Text>
-                        </Box>
-
-                        <Box direction='vertical' align='right'>
-                          <Text weight='bold' size='medium'>
-                            ${rateCost} {rate.currency || 'USD'}
-                          </Text>
-                          {isMatched && (
-                            <Text size='tiny' secondary>
-                              Customer paid {customerPaidDisplay}
-                            </Text>
-                          )}
-                        </Box>
-                      </Box>
-                    </div>
-                  );
-                })}
-              </Box>
-            )}
-          </Box>
-        </Box>
-      </CustomModalLayout>
-
-      <QuotaExceededUpgradeModal
-        isOpen={isQuotaModalOpen}
-        onClose={() => setIsQuotaModalOpen(false)}
-        onUpgradeSuccess={() => {
-          showToast({
-            message: 'Plan upgraded successfully! You can now proceed to purchase postage.',
-            type: 'success',
-          });
+    <>
+      <dialog
+        className='ep-dialog'
+        role='dialog'
+        aria-modal='true'
+        aria-labelledby='fulfill-title'
+        ref={dialog}
+        onCancel={(e) => {
+          e.preventDefault();
+          onClose();
         }}
-      />
-    </Modal>
+      >
+        <header>
+          <button
+            className='ep-dialog-close'
+            aria-label='Close'
+            onMouseEnter={spinCloseIcon}
+            onClick={onClose}
+          >
+            <Icon name='X' />
+          </button>
+          <h2 id='fulfill-title'>
+            Fulfill order #{order.number || (order._id || order.id || '').slice(0, 8)} {test && <b>● TEST MODE</b>}
+          </h2>
+          <small>
+            {[
+              order._createdDate &&
+                new Date(order._createdDate).toLocaleDateString('en-US', {
+                  month: 'short',
+                  day: 'numeric',
+                  year: 'numeric',
+                }),
+              'Order total ' + formatPriceDisplay(extractAmountFromPrice(order.priceSummary?.total?.amount) ?? 0),
+            ]
+              .filter(Boolean)
+              .join(' · ')}
+          </small>
+        </header>
+        <div className='ep-scroll'>
+          {test && (
+            <div className='ep-notice'>
+              <Icon name='CircleAlert' />
+              Test mode is active. Rates and labels use your EasyPost test key, so no live postage is purchased.
+            </div>
+          )}
+          {(quotaReached || lowQuota) && (
+            <div className='ep-notice ep-quota-notice' role={quotaReached ? 'alert' : 'status'}>
+              <Icon name='CircleAlert' />
+              <div>
+                <strong>{quotaReached ? 'Production label limit reached' : 'Production label allowance running low'}</strong>
+                {quotaReached ? (
+                  <div>
+                    {plan ? `Your ${plan.name} plan's allowance of ${plan.monthlyLabelQuota} production labels is used or reserved.` : 'Your production label allowance has been reached.'}
+                    {' '}Upgrade your plan or wait until the allowance resets.
+                  </div>
+                ) : (
+                  <div>{remaining} of {plan?.monthlyLabelQuota} production labels remaining.</div>
+                )}
+                {subscriptionSummary && <div>Next reset {utc(subscriptionSummary.cycleResetDate)}.</div>}
+              </div>
+              <button type='button' className='ep-btn' onClick={viewPlans}>View plans</button>
+            </div>
+          )}
+          <div className='ep-split'>
+            {form}
+            <ScrollDown column={1} label='Scroll shipping details down' />
+            <aside>
+              <h3 id='rate-title'>
+                <Icon name='Truck' />
+                Rate options
+              </h3>
+              <small>
+                {[
+                  rates.length === 1 ? '1 available rate' : rates.length ? `All ${rates.length} available rates` : '',
+                  from && (rates.length ? 'From ' : 'Ships from ') + from,
+                  rates.length ? weight + ' oz' : '',
+                ]
+                  .filter(Boolean)
+                  .join(' · ')}
+              </small>
+              {loadingRates ? (
+                <RateSkeleton />
+              ) : fetchError ? (
+                <div role='alert'>
+                  {fetchError}
+                  {isCredentialsError && (
+                    <button className='ep-btn' onClick={handleNavigateToSettings}>
+                      Carrier &amp; API settings
+                    </button>
+                  )}
+                </div>
+              ) : !rates.length ? (
+                <div className='ep-none' role='status'>
+                  <Icon name='Calculator1' />
+                  <h3>No rates yet</h3>
+                  <small>Check the address and package details, then calculate rates to compare carriers.</small>
+                </div>
+              ) : (
+                <div role='radiogroup' aria-labelledby='rate-title'>
+                  {ordered.map((r) => (
+                    <label key={r.id}>
+                      <input
+                        type='radio'
+                        name='rate'
+                        disabled={busy}
+                        checked={selectedRateId === r.id}
+                        onChange={() => setSelectedRateId(r.id)}
+                      />
+                      <span>
+                        {title(r)}
+                        <small>
+                          {estimate(r)} {Number(r.rate) === lowest && <b>Lowest price</b>}
+                        </small>
+                        {match && match.matchedRate.id === r.id && (
+                          <small>
+                            {match.matchType === 'CARRIER_SERVICE' ? (
+                              <b className='ep-customer-choice'>{matchLabels.CARRIER_SERVICE}</b>
+                            ) : (
+                              matchLabels[match.matchType]
+                            )}
+                          </small>
+                        )}
+                      </span>
+                      {price(r)}
+                    </label>
+                  ))}
+                  {test && <small>Test rates shown. Prices may change when you switch to Production.</small>}
+                </div>
+              )}
+              {!!currentShipment?.rateIssues?.length && (
+                <details className='ep-rate-issues' key={currentShipment.id} open={!rates.length}>
+                  <summary>Unavailable carriers ({currentShipment.rateIssues.length})</summary>
+                  {currentShipment.rateIssues.map(({ carrier, reasons }) => (
+                    <div key={carrier}>
+                      <strong>{carrier}</strong>
+                      {reasons.map((reason) => (
+                        <small key={reason}>{reason}</small>
+                      ))}
+                    </div>
+                  ))}
+                </details>
+              )}
+            </aside>
+            <ScrollDown column={2} label='Scroll carrier rates down' />
+          </div>
+        </div>
+        <footer>
+          <span className='ep-rate-actions'>
+            <button className='ep-btn' onClick={onClose}>
+              Cancel
+            </button>
+            <button className='ep-btn ep-calculate-rates' disabled={busy} onClick={handleCalculateRates}>
+              <Icon name='Calculator' />
+              {loadingRates ? 'Calculating…' : calculated ? 'Recalculate rates' : 'Calculate rates'}
+            </button>
+          </span>
+          <div aria-live='polite'>
+            {loadingRates ? (
+              <span className='ep-summary-skeleton' role='status' aria-label='Calculating shipping rates'>
+                <i className='ep-shimmer' />
+                <i className='ep-shimmer ep-estimate-placeholder' />
+              </span>
+            ) : (
+              <>
+                {selectedRate ? title(selectedRate) + ' · ' + price(selectedRate) : 'No rate selected'}
+                <small>
+                  {selectedRate ? estimate(selectedRate) + (test ? ' · Test label' : '') : 'Calculate rates to continue'}
+                </small>
+              </>
+            )}
+          </div>
+          <button className='ep-btn primary ep-buy-label' disabled={busy || !selectedRate || quotaReached} onClick={handleBuySelectedLabel}>
+            <Icon name='Printer' />
+            {isBuying ? 'Purchasing…' : 'Buy label' + (selectedRate ? ' · ' + price(selectedRate) : '')}
+          </button>
+        </footer>
+      </dialog>
+    </>
   );
 }

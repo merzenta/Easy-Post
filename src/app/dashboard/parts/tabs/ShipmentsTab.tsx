@@ -1,22 +1,13 @@
 'use client';
 
+import { DataTable, Status } from '../DataTable';
+import { Icon } from '../PageHeader';
 import React, { useState } from 'react';
-import {
-  Card,
-  Table,
-  Badge,
-  Button,
-  Box,
-  Text,
-  Loader,
-  EmptyState,
-  Modal,
-  CustomModalLayout,
-} from '@wix/design-system';
+import { Box, Text, EmptyState, Modal, CustomModalLayout } from '@wix/design-system';
 import { useShipments, useDeleteShipment } from '@/app/client-hooks/shipments';
 import { useBuyLabel } from '@/app/client-hooks/labels';
 import { useSDK } from '@/app/utils/wix-sdk.client-only';
-import { EasyPostShipment, EasyPostShipmentStatus } from '@/app/types/easypost.model';
+import { EasyPostShipment } from '@/app/types/easypost.model';
 import { formatCarrierService } from '@/app/utils/rate-matcher';
 import { ShipmentDetailsModal } from '@/app/dashboard/parts/modals/ShipmentDetailsModal';
 import { QuotaExceededUpgradeModal } from '@/app/dashboard/parts/modals/QuotaExceededUpgradeModal';
@@ -68,11 +59,7 @@ export function ShipmentsTab() {
       }
     } catch (err: any) {
       const errMsg = err?.message || 'Error';
-      if (
-        errMsg.includes('MONTHLY_LABEL_QUOTA_EXCEEDED') ||
-        errMsg.toLowerCase().includes('quota') ||
-        errMsg.toLowerCase().includes('limit reached')
-      ) {
+      if (err?.code === 'MONTHLY_LABEL_QUOTA_EXCEEDED') {
         setIsQuotaModalOpen(true);
       } else {
         showToast({
@@ -103,222 +90,106 @@ export function ShipmentsTab() {
     }
   };
 
-  const getStatusBadge = (status: EasyPostShipmentStatus) => {
-    switch (status) {
-      case 'MANIFESTED':
-        return (
-          <Badge skin='premium' size='small'>
-            MANIFESTED
-          </Badge>
-        );
-      case 'LABEL_PURCHASED':
-        return (
-          <Badge skin='success' size='small'>
-            LABEL PURCHASED
-          </Badge>
-        );
-      case 'LABEL_PENDING':
-        return (
-          <Badge skin='warning' size='small'>
-            PENDING
-          </Badge>
-        );
-      case 'CANCELLED':
-        return (
-          <Badge skin='danger' size='small'>
-            CANCELLED
-          </Badge>
-        );
-      default:
-        return (
-          <Badge skin='neutral' size='small'>
-            {status}
-          </Badge>
-        );
-    }
-  };
-
   return (
-    <Box direction='vertical' gap='SP4'>
-      <Card hideOverflow>
-        <Card.Header
-          title='EasyPost Shipments & Postage Labels'
-          subtitle='Manage prepared shipments, view live carrier rates, and print postage labels.'
-        />
-        <Card.Divider />
-        {isLoading ? (
-          <Card.Content>
-            <Box height='250px' verticalAlign='middle' align='center'>
-              <Loader size='medium' />
-            </Box>
-          </Card.Content>
-        ) : shipments.length === 0 ? (
-          <Card.Content>
+    <>
+      <DataTable
+        rows={shipments}
+        title='Shipments & postage labels'
+        icon='Tag1'
+        noun='shipment'
+        description='Manage prepared shipments, compare live rates, and purchase postage.'
+        loading={isLoading}
+        empty={
+          !shipments.length ? (
             <EmptyState
               title='No shipments created yet'
-              subtitle="Fulfill store orders from the 'Orders & Fulfillment' tab to create EasyPost shipments."
+              subtitle='Fulfill store orders from the Orders & fulfillment tab to create EasyPost shipments.'
             />
-          </Card.Content>
-        ) : (
-          <div style={{ width: '100%', overflowX: 'auto' }}>
-            <div style={{ minWidth: '1080px', width: '100%' }}>
-              <Table
-                data={shipments}
-                columns={[
-                  {
-                    title: 'Tracking / Shipment ID',
-                    render: (row) => (
-                      <div
-                        style={{
-                          minWidth: 0,
-                          maxWidth: '230px',
-                          overflow: 'hidden',
-                          display: 'flex',
-                          flexDirection: 'column',
-                          gap: '4px',
-                        }}
-                      >
-                        {row.tracking_code ? (
-                          <div style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                            <Text weight='bold' size='small' ellipsis title={`Tracking: ${row.tracking_code}`}>
-                              {row.tracking_code}
-                            </Text>
-                          </div>
-                        ) : (
-                          <div>
-                            <Badge skin='neutral' size='small'>
-                              Unpurchased Draft
-                            </Badge>
-                          </div>
-                        )}
-                        <div
-                          style={{
-                            overflow: 'hidden',
-                            textOverflow: 'ellipsis',
-                            whiteSpace: 'nowrap',
-                            maxWidth: '220px',
-                          }}
-                        >
-                          <Text
-                            size='tiny'
-                            secondary
-                            ellipsis
-                            title={`EasyPost Shipment ID: ${row.easypost_shipment_id}`}
-                          >
-                            {row.easypost_shipment_id}
-                          </Text>
-                        </div>
-                      </div>
-                    ),
-                    width: '240px',
-                  },
-                  {
-                    title: 'Wix Order',
-                    render: (row) => (
-                      <div
-                        style={{
-                          overflow: 'hidden',
-                          textOverflow: 'ellipsis',
-                          whiteSpace: 'nowrap',
-                          maxWidth: '100px',
-                        }}
-                      >
-                        <Text size='small' weight='bold' ellipsis title={`Wix Order: ${row.wix_order_id}`}>
-                          #{row.wix_order_id ? row.wix_order_id.slice(0, 8) : 'N/A'}
-                        </Text>
-                      </div>
-                    ),
-                    width: '110px',
-                  },
-                  {
-                    title: 'Carrier & Service',
-                    render: (row) => (
-                      <Text size='small' style={{ wordBreak: 'break-word' }}>
-                        {formatCarrierService(row.carrier, row.service)}
-                      </Text>
-                    ),
-                    width: '180px',
-                  },
-                  {
-                    title: 'Recipient',
-                    render: (row) => (
-                      <Text size='small' style={{ wordBreak: 'break-word' }}>
-                        {row.recipient_address.name} ({row.recipient_address.city}, {row.recipient_address.state})
-                      </Text>
-                    ),
-                    width: '200px',
-                  },
-                  {
-                    title: 'Cost',
-                    render: (row) => (
-                      <Text size='small' weight='bold'>
-                        ${(Number(row.rate_amount) || 0).toFixed(2)} {row.rate_currency || 'USD'}
-                      </Text>
-                    ),
-                    width: '100px',
-                  },
-                  {
-                    title: 'Status',
-                    render: (row) => getStatusBadge(row.status),
-                    width: '130px',
-                  },
-                  {
-                    title: 'Actions',
-                    render: (row) => {
-                      const isPurchased = row.status === 'LABEL_PURCHASED' || row.status === 'MANIFESTED';
-                      return (
-                        <Box gap='SP1' verticalAlign='middle'>
-                          {isPurchased ? (
-                            <>
-                              <Button size='tiny' priority='primary' onClick={() => handlePrintLabel(row)}>
-                                Print Label
-                              </Button>
-                              <Button
-                                size='tiny'
-                                priority='secondary'
-                                onClick={() => {
-                                  setDetailsShipment(row);
-                                  setIsDetailsOpen(true);
-                                }}
-                              >
-                                View Details
-                              </Button>
-                            </>
-                          ) : (
-                            <Button
-                              size='tiny'
-                              priority='primary'
-                              disabled={buyingId === row.id}
-                              onClick={() => handleBuyLabel(row)}
-                            >
-                              {buyingId === row.id ? 'Buying...' : 'Buy Label'}
-                            </Button>
-                          )}
-                          {!isPurchased && (
-                            <Button
-                              size='tiny'
-                              skin='destructive'
-                              priority='secondary'
-                              disabled={deletingId === row.id}
-                              onClick={() => setShipmentToDelete(row)}
-                            >
-                              {deletingId === row.id ? 'Deleting...' : 'Delete'}
-                            </Button>
-                          )}
-                        </Box>
-                      );
-                    },
-                    width: '180px',
-                  },
-                ]}
+          ) : null
+        }
+        columns={[
+          {
+            title: 'Tracking / shipment ID',
+            compact: 'Shipment',
+            kind: 'id',
+            render: (r) => (
+              <>
+                {r.tracking_code || (r.status === 'CREATED' ? 'Unpurchased draft' : 'No tracking yet')}
+                <small>{r.easypost_shipment_id}</small>
+              </>
+            ),
+          },
+          { title: 'Wix order', render: (r) => '#' + (r.wix_order_id?.slice(0, 8) || 'N/A') },
+          { title: 'Carrier & service', render: (r) => formatCarrierService(r.carrier, r.service) },
+          {
+            title: 'Recipient',
+            render: (r) => (
+              <>
+                {r.recipient_address.name} ({r.recipient_address.city}, {r.recipient_address.state})
+              </>
+            ),
+          },
+          {
+            title: 'Cost',
+            kind: 'amount',
+            render: (r) => '$' + Number(r.rate_amount || 0).toFixed(2) + ' ' + (r.rate_currency || 'USD'),
+          },
+          {
+            title: 'Status',
+            kind: 'status',
+            render: (r) => (
+              <Status
+                tone={
+                  r.status === 'CANCELLED'
+                    ? 'danger'
+                    : r.status === 'LABEL_PENDING'
+                      ? 'warning'
+                      : ['LABEL_PURCHASED', 'MANIFESTED'].includes(r.status)
+                        ? 'success'
+                        : 'neutral'
+                }
               >
-                <Table.Content />
-              </Table>
-            </div>
-          </div>
-        )}
-      </Card>
-
+                {r.status[0] + r.status.slice(1).toLowerCase().replaceAll('_', ' ')}
+              </Status>
+            ),
+          },
+          {
+            title: 'Actions',
+            kind: 'action',
+            render: (r) =>
+              ['LABEL_PURCHASED', 'MANIFESTED'].includes(r.status) ? (
+                <>
+                  <button className='primary' onClick={() => handlePrintLabel(r)}>
+                    Print label
+                  </button>
+                  <button
+                    onClick={() => {
+                      setDetailsShipment(r);
+                      setIsDetailsOpen(true);
+                    }}
+                  >
+                    View details
+                  </button>
+                </>
+              ) : r.status === 'LABEL_PENDING' ? (
+                <span>Check EasyPost before retrying</span>
+              ) : (
+                <>
+                  <button className='primary' disabled={buyingId === r.id} onClick={() => handleBuyLabel(r)}>
+                    {buyingId === r.id ? 'Buying…' : 'Buy label'}
+                  </button>
+                  <button
+                    aria-label='Delete draft'
+                    disabled={deletingId === r.id}
+                    onClick={() => setShipmentToDelete(r)}
+                  >
+                    <Icon name='Trash2' />
+                  </button>
+                </>
+              ),
+          },
+        ]}
+      />
       {/* Delete Confirmation Modal (Wix Native UI) */}
       {shipmentToDelete && (
         <Modal
@@ -361,7 +232,7 @@ export function ShipmentsTab() {
       )}
 
       {/* Quota Exceeded Upgrade Modal */}
-      <QuotaExceededUpgradeModal isOpen={isQuotaModalOpen} onClose={() => setIsQuotaModalOpen(false)} />
-    </Box>
+      {isQuotaModalOpen && <QuotaExceededUpgradeModal isOpen onClose={() => setIsQuotaModalOpen(false)} />}
+    </>
   );
 }

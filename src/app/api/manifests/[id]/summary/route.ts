@@ -1,3 +1,4 @@
+import { resolveInstanceId } from '@/app/actions/app-data';
 import { NextRequest } from 'next/server';
 import { scanFormRepo } from '@/app/repositories';
 import { withRequestLogging } from '@/app/utils/request-logger';
@@ -14,7 +15,12 @@ export const GET = withRequestLogging(
 
     try {
       const { searchParams } = new URL(request.url);
-      const instanceId = searchParams.get('instanceId') || '';
+      const instanceId = await resolveInstanceId({
+        signedInstance: request.headers.get('x-wix-instance') || undefined,
+        accessToken: request.headers.get('authorization')?.replace(/^Bearer /i, ''),
+        instanceId: searchParams.get('instanceId') ?? undefined,
+      }).catch(() => null);
+      if (!instanceId) return new Response(null, { status: 401 });
 
       const scanForm = await scanFormRepo.getScanFormById(instanceId, scanFormId);
       if (!scanForm || !scanForm.form_url) {
@@ -26,7 +32,7 @@ export const GET = withRequestLogging(
 
       return Response.redirect(scanForm.form_url, 302);
     } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : String(err);
+      const message = 'Document unavailable';
       return new Response(JSON.stringify({ error: message }), {
         status: 500,
         headers: { 'Content-Type': 'application/json' },

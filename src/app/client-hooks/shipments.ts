@@ -1,6 +1,6 @@
 'use client';
 
-import { useAccessToken } from '@/app/client-hooks/access-token';
+import { useAccessToken, useDashboardIdentity } from '@/app/client-hooks/access-token';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
   listShipmentsAction,
@@ -15,23 +15,20 @@ import { EasyPostShipment, EasyPostShipmentStatus } from '@/app/types/easypost.m
 const queryKey = ['shipments'];
 
 export const useShipments = (filter?: { status?: EasyPostShipmentStatus; limit?: number }) => {
-  const accessTokenPromise = useAccessToken();
+  const getIdentity = useDashboardIdentity();
   return useQuery<EasyPostShipment[]>({
     queryKey: [...queryKey, filter],
     queryFn: async () => {
-      const accessToken = (await accessTokenPromise)!;
-      return listShipmentsAction({ accessToken }, filter);
+      return listShipmentsAction(await getIdentity(), filter);
     },
   });
 };
 
 export const useCreateShipment = () => {
-  const accessTokenPromise = useAccessToken();
-  const queryClient = useQueryClient();
+  const getIdentity = useDashboardIdentity();
   const { mutateAsync } = useMutation({
     mutationFn: async (params: CreateShipmentParams) => {
-      const accessToken = (await accessTokenPromise)!;
-      const res = await createShipmentForOrderAction(params, { accessToken });
+      const res = await createShipmentForOrderAction(params, await getIdentity());
       if (res && (res as any).success === false) {
         const customErr: any = new Error((res as any).error || 'Failed to calculate carrier rates');
         customErr.isCredentialsError = Boolean((res as any).isCredentialsError);
@@ -39,13 +36,6 @@ export const useCreateShipment = () => {
         throw customErr;
       }
       return res;
-    },
-    onSuccess: (data) => {
-      if ((data as any)?.success !== false) {
-        void queryClient.invalidateQueries({ queryKey });
-        void queryClient.invalidateQueries({ queryKey: ['orders'] });
-        void queryClient.invalidateQueries({ queryKey: ['wix-orders'] });
-      }
     },
   });
   return mutateAsync;

@@ -1,0 +1,4 @@
+interface:
+  display_name: "EasyPost integration review"
+  short_description: "Check Wix shipping, labels and merchant isolation"
+  default_prompt: "Use $easypost-review to review the current shipping changes without editing files."

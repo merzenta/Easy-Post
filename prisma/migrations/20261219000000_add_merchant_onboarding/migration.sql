@@ -1,0 +1,20 @@
+CREATE TABLE "merchant_onboarding" (
+    "id" TEXT PRIMARY KEY,
+    "instance_id" TEXT NOT NULL UNIQUE,
+    "status" TEXT NOT NULL DEFAULT 'IN_PROGRESS',
+    "current_step" TEXT NOT NULL DEFAULT 'welcome',
+    "completed_steps" JSONB NOT NULL DEFAULT '[]',
+    "skipped_steps" JSONB NOT NULL DEFAULT '[]',
+    "draft" JSONB NOT NULL DEFAULT '{}',
+    "draft_api_key_encrypted" TEXT,
+    "verified_environment" TEXT,
+    "connection_verified_at" TIMESTAMP(3),
+    "settings_updated_at" TIMESTAMP(3),
+    "deferred_at" TIMESTAMP(3),
+    "completed_at" TIMESTAMP(3),
+    "version" INTEGER NOT NULL DEFAULT 1,
+    "flow_version" INTEGER NOT NULL DEFAULT 1,
+    "started_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "created_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updated_at" TIMESTAMP(3) NOT NULL
+);

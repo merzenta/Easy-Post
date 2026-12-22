@@ -5,12 +5,31 @@
 export type PlanTierType = 'FREE' | 'STARTER' | 'GROWTH' | 'UNLIMITED';
 export type SubscriptionStatus = 'ACTIVE' | 'CANCELLED' | 'PAST_DUE' | 'EXPIRED';
 
+export type Interval = 'MONTHLY' | 'YEARLY';
+export type PaidTier = Exclude<PlanTierType, 'FREE'>;
+const common = [
+  'shipping.rates',
+  'shipping.basic_packing',
+  'shipping.automated_packing',
+  'shipping.carrier_matching',
+  'shipping.label_purchase',
+  'tracking.basic',
+  'manifests.scan_forms',
+  'automation.presets',
+  'support.standard',
+] as const;
+export type Feature = (typeof common)[number] | 'support.priority' | 'support.dedicated';
 export interface PlanTierConfig {
   id: PlanTierType;
   name: string;
   monthlyPriceUSD: number;
   monthlyLabelQuota: number; // -1 represents unlimited
-  wixPackageId?: string; // Wix Dev Center App Market Product / Package ID
+  products: Partial<Record<Interval, string>>;
+  currency: 'USD';
+  featureKeys: readonly Feature[];
+  support: 'standard' | 'priority' | 'dedicated';
+  upgrades: PaidTier[];
+  verifiedAnnualPriceUSD?: number;
   yearlyDiscountPercent?: number; // Yearly billing discount percentage
   badgeColor: 'neutral' | 'standard' | 'premium' | 'success';
   description: string;
@@ -23,7 +42,11 @@ export const SUBSCRIPTION_PLANS: Record<PlanTierType, PlanTierConfig> = {
     name: 'Basic',
     monthlyPriceUSD: 0.0,
     monthlyLabelQuota: 5,
-    wixPackageId: 'basic',
+    products: {},
+    currency: 'USD',
+    support: 'standard',
+    upgrades: ['STARTER', 'GROWTH', 'UNLIMITED'],
+    featureKeys: common,
     badgeColor: 'neutral',
     description: 'Free to Install. Perfect for store setup, testing, and trying out EasyPost fulfillment.',
     features: [
@@ -40,13 +63,16 @@ export const SUBSCRIPTION_PLANS: Record<PlanTierType, PlanTierConfig> = {
     name: 'Starter',
     monthlyPriceUSD: 5.0,
     monthlyLabelQuota: 50,
-    wixPackageId: 'starter',
+    products: {},
+    currency: 'USD',
+    support: 'priority',
+    upgrades: ['GROWTH', 'UNLIMITED'],
+    featureKeys: [...common, 'support.priority'],
     yearlyDiscountPercent: 20,
     badgeColor: 'standard',
-    description: 'Designed for small boutique stores shipping 1–2 packages per day. 20% yearly discount.',
+    description: 'Designed for small boutique stores shipping 1–2 packages per day.',
     features: [
       'Up to 50 shipping labels / month',
-      '20% yearly discount available',
       'Live carrier rate calculation',
       'Automated box packing & presets',
       'End-of-day SCAN Forms',
@@ -59,13 +85,16 @@ export const SUBSCRIPTION_PLANS: Record<PlanTierType, PlanTierConfig> = {
     name: 'Growth',
     monthlyPriceUSD: 10.0,
     monthlyLabelQuota: 100,
-    wixPackageId: 'growth',
+    products: {},
+    currency: 'USD',
+    support: 'priority',
+    upgrades: ['UNLIMITED'],
+    featureKeys: [...common, 'support.priority'],
     yearlyDiscountPercent: 20,
     badgeColor: 'premium',
-    description: 'Ideal for established stores scaling fulfillment up to 3–4 orders daily. 20% yearly discount.',
+    description: 'Ideal for established stores scaling fulfillment up to 3–4 orders daily.',
     features: [
       'Up to 100 shipping labels / month',
-      '20% yearly discount available',
       'All Starter features included',
       'Automated batch order fulfillment',
       'Direct carrier rate matching',
@@ -77,13 +106,16 @@ export const SUBSCRIPTION_PLANS: Record<PlanTierType, PlanTierConfig> = {
     name: 'Unlimited',
     monthlyPriceUSD: 20.0,
     monthlyLabelQuota: -1, // Unlimited
-    wixPackageId: 'unlimited',
+    products: {},
+    currency: 'USD',
+    support: 'dedicated',
+    upgrades: [],
+    featureKeys: [...common, 'support.priority', 'support.dedicated'],
     yearlyDiscountPercent: 10,
     badgeColor: 'success',
-    description: 'Uncapped fulfillment volume for high-volume merchants and fulfillment hubs. 10% yearly discount.',
+    description: 'Uncapped fulfillment volume for high-volume merchants and fulfillment hubs.',
     features: [
       'Unlimited shipping labels every month',
-      '10% yearly discount available',
       'Zero quota restrictions or volume caps',
       'Unlimited SCAN Form driver manifests',
       'Priority dispatch queue',
@@ -92,117 +124,46 @@ export const SUBSCRIPTION_PLANS: Record<PlanTierType, PlanTierConfig> = {
   },
 };
 
-export interface MerchantSubscriptionDTO {
-  id: string;
-  instanceId: string;
-  planType: PlanTierType;
-  status: SubscriptionStatus;
-  monthlyQuota: number;
-  priceMonthly: number;
-  wixPackageId?: string | null;
-  wixSubscriptionId?: string | null;
-  currentPeriodStart: Date;
-  currentPeriodEnd: Date;
-  cancelledAt?: Date | null;
-  createdAt: Date;
-  updatedAt: Date;
+// Populate products only with exact Dev Center identifiers for enabled intervals.
+export const plans = Object.values(SUBSCRIPTION_PLANS);
+export function mapWixPackageToPlanTier(id?: string | null, interval?: Interval, catalog = plans): PaidTier | null {
+  if (!id || !interval) return null;
+  const matches = catalog.filter((p) => p.id !== 'FREE' && p.products[interval] === id);
+  return matches.length === 1 ? (matches[0].id as PaidTier) : null;
 }
-
-export interface MonthlyUsageDTO {
-  id: string;
-  instanceId: string;
-  billingCycleKey: string; // e.g. "2026-11"
-  labelsGenerated: number;
-  lastLabelGeneratedAt?: Date | null;
-  createdAt: Date;
-  updatedAt: Date;
+export const hasFeature = (plan: PlanTierType, key: Feature) => SUBSCRIPTION_PLANS[plan].featureKeys.includes(key);
+export function requireFeature(plan: PlanTierType, key: Feature) {
+  if (!hasFeature(plan, key)) throw new Error('This feature requires a different subscription.');
 }
-
-export interface SubscriptionUsageLogDTO {
-  id: string;
-  instanceId: string;
-  shipmentId: string;
-  trackingCode?: string | null;
-  carrier: string;
-  service: string;
-  rateAmount: number;
-  planType: PlanTierType;
-  quotaCountAfter: number;
-  createdAt: Date;
-}
+export const getAvailablePlansForFeature = (feature: Feature) => plans.filter((p) => hasFeature(p.id, feature));
+export const getFeatureLimit = (plan: PlanTierType, key: Feature) =>
+  key === 'shipping.label_purchase' ? SUBSCRIPTION_PLANS[plan].monthlyLabelQuota : null;
+export const eligibleUpgrades = (plan: PlanTierType) =>
+  SUBSCRIPTION_PLANS[plan].upgrades.map((id) => SUBSCRIPTION_PLANS[id]);
 
 export interface SubscriptionStatusSummary {
-  subscription: MerchantSubscriptionDTO;
-  planConfig: PlanTierConfig;
-  currentUsage: MonthlyUsageDTO;
-  remainingLabels: number; // -1 for unlimited
-  usagePercentage: number; // 0 to 100
+  subscription: {
+    instanceId: string;
+    planType: PlanTierType;
+    status: string;
+    monthlyQuota: number;
+    billingInterval: string | null;
+    paymentStatus: string;
+    paidThrough: Date | null;
+    cancelledAt: Date | null;
+    currentPeriodStart: Date;
+    currentPeriodEnd: Date;
+    pendingPlan: string | null;
+    pendingAt: Date | null;
+    nextRenewal: Date | null;
+    verifiedAt: Date | null;
+  };
+  currentUsage: { labelsGenerated: number; reserved: number; testLabels: number; cycleStart: Date; cycleEnd: Date };
+  remainingLabels: number;
+  legacyLabels?: number;
+  usagePercentage: number;
   isExhausted: boolean;
   cycleResetDate: Date;
-}
-
-/**
- * Returns formatted billing cycle key (e.g. "2026-11").
- */
-export function getBillingCycleKey(date: Date = new Date()): string {
-  const year = date.getUTCFullYear();
-  const month = String(date.getUTCMonth() + 1).padStart(2, '0');
-  return `${year}-${month}`;
-}
-
-/**
- * Returns the end date of the current calendar month cycle (23:59:59.999 UTC).
- */
-export function getCycleEndDate(date: Date = new Date()): Date {
-  const year = date.getUTCFullYear();
-  const month = date.getUTCMonth();
-  // Setting day 0 of month + 1 gives the last day of the current month
-  return new Date(Date.UTC(year, month + 1, 0, 23, 59, 59, 999));
-}
-
-/**
- * Maps Wix App Market Package IDs or display names into standard PlanTierType.
- */
-export function mapWixPackageToPlanTier(packageIdOrName?: string | null): PlanTierType {
-  if (!packageIdOrName) return 'FREE';
-
-  const normalized = packageIdOrName.toLowerCase().trim();
-
-  // 1. Unlimited Tier ($20/mo, Unlimited labels)
-  if (normalized.includes('unlimited') || normalized.includes('pkg_unlimited') || normalized === 'unlimited') {
-    return 'UNLIMITED';
-  }
-
-  // 2. Growth Tier ($10/mo, 100 labels)
-  if (
-    normalized.includes('growth') ||
-    normalized.includes('100') ||
-    normalized.includes('pkg_growth') ||
-    normalized === 'growth'
-  ) {
-    return 'GROWTH';
-  }
-
-  // 3. Starter Tier ($5/mo, 50 labels)
-  if (
-    normalized.includes('starter') ||
-    normalized.includes('50') ||
-    normalized.includes('pkg_starter') ||
-    normalized === 'starter'
-  ) {
-    return 'STARTER';
-  }
-
-  // 4. Basic / Free Tier ($0/mo, 5 labels)
-  if (
-    normalized.includes('basic') ||
-    normalized.includes('free') ||
-    normalized.includes('pkg_free') ||
-    normalized === 'basic'
-  ) {
-    return 'FREE';
-  }
-
-  // Default to Free / Basic
-  return 'FREE';
+  syncPending: boolean;
+  syncFailed: boolean;
 }

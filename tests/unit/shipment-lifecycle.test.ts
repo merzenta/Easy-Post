@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { dashboardIdentity } from '../../src/app/actions/app-instance';
 import assert from 'node:assert';
 import {
   createShipmentForOrderAction,
@@ -15,8 +16,13 @@ import { setEasyPostClientFactory } from '../../src/app/utils/easypost-client';
 test('Order Fulfillment & EasyPost Shipment Lifecycle Unit Tests', async (t) => {
   const TEST_TENANT = `tenant-test-easypost-lifecycle-${Date.now()}`;
 
+  t.mock.method(dashboardIdentity, 'parseAccessToken', async () => TEST_TENANT);
+  const identity = { accessToken: 'test-token' };
+
   async function cleanup() {
     try {
+      await prisma.usageReservation.deleteMany({ where: { instanceId: TEST_TENANT } });
+      await prisma.subscriptionTransition.deleteMany({ where: { instanceId: TEST_TENANT } });
       await prisma.subscriptionUsageLog.deleteMany({
         where: { instanceId: TEST_TENANT },
       });
@@ -83,8 +89,10 @@ test('Order Fulfillment & EasyPost Shipment Lifecycle Unit Tests', async (t) => 
           },
         ],
       }),
+      inspectPurchase: async () => ({ mode: 'test', purchased: null }),
       buyShipment: async (shipmentId: string, rateId: string) => ({
         shipmentId,
+        mode: 'test',
         trackingCode: '9400199999999999999999',
         labelUrl: 'https://easypost-files.s3.amazonaws.com/label_101.pdf',
         rateId,
@@ -112,8 +120,9 @@ test('Order Fulfillment & EasyPost Shipment Lifecycle Unit Tests', async (t) => 
   });
 
   let createdShipmentId = '';
+  let quoteToken = '';
 
-  await t.test('createShipmentForOrderAction creates and persists an EasyPost shipment', async () => {
+  await t.test('createShipmentForOrderAction returns rates without storing a draft', async () => {
     const created = await createShipmentForOrderAction(
       {
         orderId: 'wix-order-5001',
@@ -143,7 +152,7 @@ test('Order Fulfillment & EasyPost Shipment Lifecycle Unit Tests', async (t) => 
           },
         ],
       },
-      { instanceId: TEST_TENANT },
+      identity,
     );
 
     assert.strictEqual(created.easypost_shipment_id, 'shp_mock_lifecycle_101');
@@ -151,25 +160,25 @@ test('Order Fulfillment & EasyPost Shipment Lifecycle Unit Tests', async (t) => 
     assert.strictEqual(created.rates?.length, 1);
     assert.strictEqual(created.carrier, 'USPS');
     createdShipmentId = created.id;
+    quoteToken = created.quoteToken;
 
-    // Verify stored
     const stored = await shipmentRepo.getShipmentById(TEST_TENANT, createdShipmentId);
-    assert.strictEqual(stored?.id, createdShipmentId);
+    assert.strictEqual(stored, null);
   });
 
   await t.test('buyShipmentLabelAction purchases postage and transitions status to LABEL_PURCHASED', async () => {
-    const bought = await buyShipmentLabelAction(createdShipmentId, 'rate_mock_1', { instanceId: TEST_TENANT });
+    const bought = await buyShipmentLabelAction(createdShipmentId, 'rate_mock_1', identity, undefined, quoteToken);
 
     assert.strictEqual(bought.status, 'LABEL_PURCHASED');
     assert.strictEqual(bought.tracking_code, '9400199999999999999999');
     assert.strictEqual(bought.label_url, 'https://easypost-files.s3.amazonaws.com/label_101.pdf');
 
-    const labelUrl = await getLabelUrlAction(createdShipmentId, { instanceId: TEST_TENANT });
+    const labelUrl = await getLabelUrlAction(createdShipmentId, identity);
     assert.strictEqual(labelUrl.labelUrl, 'https://easypost-files.s3.amazonaws.com/label_101.pdf');
   });
 
   await t.test('createScanFormManifestAction aggregates labeled shipment into a SCAN Form', async () => {
-    const scanForm = await createScanFormManifestAction([createdShipmentId], { instanceId: TEST_TENANT });
+    const scanForm = await createScanFormManifestAction([createdShipmentId], identity);
 
     assert.strictEqual(scanForm.easypost_scan_form_id, 'scan_mock_lifecycle_202');
     assert.strictEqual(scanForm.status, 'created');
@@ -181,7 +190,7 @@ test('Order Fulfillment & EasyPost Shipment Lifecycle Unit Tests', async (t) => 
   });
 
   await t.test('trackShipmentAction updates live tracking events', async () => {
-    const tracking = await trackShipmentAction('9400199999999999999999', 'USPS', { instanceId: TEST_TENANT });
+    const tracking = await trackShipmentAction('9400199999999999999999', 'USPS', identity);
 
     assert.strictEqual(tracking.tracking_code, '9400199999999999999999');
     assert.strictEqual(tracking.status, 'in_transit');
@@ -189,10 +198,10 @@ test('Order Fulfillment & EasyPost Shipment Lifecycle Unit Tests', async (t) => 
   });
 
   await t.test('deleteShipmentAction deletes an unmanifested shipment', async () => {
-    const deleted = await deleteShipmentAction(createdShipmentId, { instanceId: TEST_TENANT });
+    const deleted = await deleteShipmentAction(createdShipmentId, identity);
     assert.strictEqual(deleted, true);
 
-    const remaining = await listShipmentsAction({ instanceId: TEST_TENANT });
+    const remaining = await listShipmentsAction(identity);
     assert.strictEqual(remaining.length, 0);
   });
 });

@@ -1,4 +1,5 @@
-import { Box, Card, Divider, Text, TextButton, SkeletonLine } from '@wix/design-system';
+import { Box, Card, Divider, Text, TextButton } from '@wix/design-system';
+import { Shimmer } from './Skeletons';
 import { ArrowRight } from '@wix/wix-ui-icons-common';
 import { useSDK } from '@/app/utils/wix-sdk.client-only';
 import { WixPageId } from '@/app/utils/navigation.const';
@@ -27,8 +28,8 @@ export function ShippingMethodSummary() {
                   <Box direction='vertical'>
                     {isLoading ? (
                       <>
-                        <SkeletonLine marginBottom='5px' />
-                        <SkeletonLine marginBottom='5px' />
+                        <Shimmer width={104} />
+                        <Shimmer width={144} height={11} />
                       </>
                     ) : (
                       <>
@@ -49,7 +50,7 @@ export function ShippingMethodSummary() {
                   </Box>
                   <Text size='tiny' weight='thin'>
                     {isLoading ? (
-                      <SkeletonLine />
+                      <Shimmer width={52} height={12} />
                     ) : (
                       new Intl.NumberFormat(LOCALE, {
                         style: 'currency',

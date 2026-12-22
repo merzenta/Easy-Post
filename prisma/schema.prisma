@@ -178,6 +178,17 @@ model MerchantSubscription {
   createdAt          DateTime  @default(now()) @map("created_at")
   updatedAt          DateTime  @updatedAt @map("updated_at")
 
+  billingInterval String? @map("billing_interval")
+  paymentStatus String @default("UNKNOWN") @map("payment_status")
+  paidThrough DateTime? @map("paid_through")
+  pendingPlan String? @map("pending_plan")
+  pendingAt DateTime? @map("pending_at")
+  verifiedAt DateTime? @map("verified_at")
+  lastEventAt DateTime? @map("last_event_at")
+  removedAt DateTime? @map("removed_at")
+  currency String @default("USD")
+  priceDecimal Decimal? @map("price_decimal") @db.Decimal(18, 6)
+
   usageRecords       MonthlyUsage[]
   usageLogs          SubscriptionUsageLog[]
 
@@ -192,6 +203,10 @@ model MonthlyUsage {
   id                    String                @id @default(uuid())
   instanceId            String                @map("instance_id")
   billingCycleKey       String                @map("billing_cycle_key") // e.g. "2026-11"
+  cycleStart DateTime? @map("cycle_start")
+  cycleEnd DateTime? @map("cycle_end")
+  testLabels Int @default(0) @map("test_labels")
+  reserved Int @default(0)
   labelsGenerated       Int                   @default(0) @map("labels_generated")
   lastLabelGeneratedAt  DateTime?             @map("last_label_generated_at")
   
@@ -219,6 +234,11 @@ model SubscriptionUsageLog {
   rateAmount         Float                 @default(0.0) @map("rate_amount")
   
   planType           String                @map("plan_type")
+  purchaseKey String? @map("purchase_key")
+  cycleKey String? @map("cycle_key")
+  environment String?
+  currency String?
+  rateDecimal Decimal? @map("rate_decimal") @db.Decimal(18, 6)
   quotaCountAfter    Int                   @map("quota_count_after")
   
   subscriptionId     String?               @map("subscription_id")
@@ -228,6 +248,78 @@ model SubscriptionUsageLog {
 
   @@index([instanceId, createdAt])
   @@index([shipmentId])
+  @@unique([instanceId, purchaseKey])
   @@map("subscription_usage_logs")
 }
 
+model MerchantOnboarding {
+  id                    String    @id @default(uuid())
+  instanceId            String    @unique @map("instance_id")
+  status                String    @default("IN_PROGRESS")
+  currentStep           String    @default("welcome") @map("current_step")
+  completedSteps        Json      @default("[]") @map("completed_steps")
+  skippedSteps          Json      @default("[]") @map("skipped_steps")
+  draft                 Json      @default("{}")
+  draftApiKeyEncrypted  String?   @map("draft_api_key_encrypted")
+  verifiedEnvironment   String?   @map("verified_environment")
+  connectionVerifiedAt  DateTime? @map("connection_verified_at")
+  settingsUpdatedAt     DateTime? @map("settings_updated_at")
+  deferredAt            DateTime? @map("deferred_at")
+  completedAt           DateTime? @map("completed_at")
+  version               Int       @default(1)
+  flowVersion           Int       @default(1) @map("flow_version")
+  startedAt             DateTime  @default(now()) @map("started_at")
+  createdAt             DateTime  @default(now()) @map("created_at")
+  updatedAt             DateTime  @updatedAt @map("updated_at")
+
+  @@map("merchant_onboarding")
+}
+
+
+
+model BillingEventReceipt {
+  id String @id
+  instanceId String @map("instance_id")
+  eventType String @map("event_type")
+  effectiveAt DateTime @map("effective_at")
+  receivedAt DateTime @default(now()) @map("received_at")
+  processedAt DateTime? @map("processed_at")
+  details Json
+  status String @default("PENDING")
+  attempts Int @default(0)
+  retryAt DateTime @default(now()) @map("retry_at")
+  lastError String? @map("last_error")
+
+  @@index([status, retryAt])
+  @@index([instanceId, effectiveAt])
+  @@map("billing_event_receipts")
+}
+
+model SubscriptionTransition {
+  id String @id @default(uuid())
+  instanceId String @map("instance_id")
+  source String
+  before Json?
+  after Json
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@index([instanceId, createdAt])
+  @@map("subscription_transitions")
+}
+
+model UsageReservation {
+  id String @id @default(uuid())
+  instanceId String @map("instance_id")
+  purchaseKey String @map("purchase_key")
+  shipmentId String @map("shipment_id")
+  cycleKey String @map("cycle_key")
+  planType String @map("plan_type")
+  environment String
+  status String @default("RESERVED")
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@unique([instanceId, purchaseKey])
+  @@index([status, updatedAt])
+  @@map("usage_reservations")
+}

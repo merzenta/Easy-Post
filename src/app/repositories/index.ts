@@ -13,6 +13,7 @@ import {
 import { assertDatabaseConfigured, isDatabaseConfigured } from '../utils/prisma';
 
 export * from './interfaces';
+export { PrismaOnboardingRepository } from './onboarding-repo';
 export * from './prisma-store';
 export { assertDatabaseConfigured, isDatabaseConfigured };
 

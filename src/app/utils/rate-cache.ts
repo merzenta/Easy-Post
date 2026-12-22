@@ -15,9 +15,15 @@ export function generateRateCacheKey(
   instanceId: string,
   destination: { country?: string | null; zip?: string | null; state?: string | null; city?: string | null },
   parcel: { length: number; width: number; height: number; weight: number },
+  settingsRevision?: string,
+  currency?: string,
+  freeShipping = false,
 ): string {
   const payload = JSON.stringify({
     instanceId,
+    settingsRevision,
+    currency,
+    freeShipping,
     country: (destination.country || 'US').toUpperCase(),
     zip: (destination.zip || '').trim(),
     state: (destination.state || '').trim().toUpperCase(),

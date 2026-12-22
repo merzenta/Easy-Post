@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { dashboardIdentity } from '../../src/app/actions/app-instance';
 import assert from 'node:assert';
 import {
   trackShipmentAction,
@@ -12,6 +13,8 @@ import { setEasyPostClientFactory } from '../../src/app/utils/easypost-client';
 
 test('EasyPost Live Tracking & Production Health Check Unit Tests', async (t) => {
   const TEST_TENANT = 'tenant-test-easypost-tracking-health-001';
+
+  t.mock.method(dashboardIdentity, 'parseAccessToken', async () => TEST_TENANT);
 
   async function cleanup() {
     try {
@@ -62,7 +65,7 @@ test('EasyPost Live Tracking & Production Health Check Unit Tests', async (t) =>
 
   await t.test('trackShipmentAction queries EasyPost tracker, parses delivery state, and saves records', async () => {
     const tracking = await trackShipmentAction('9400111122223333444455', 'USPS', {
-      instanceId: TEST_TENANT,
+      accessToken: 'test-token',
     });
 
     assert.strictEqual(tracking.tracking_code, '9400111122223333444455');
@@ -74,12 +77,12 @@ test('EasyPost Live Tracking & Production Health Check Unit Tests', async (t) =>
 
     // Verify stored
     const stored = await getTrackingRecordAction('9400111122223333444455', {
-      instanceId: TEST_TENANT,
+      accessToken: 'test-token',
     });
     assert.strictEqual(stored?.status, 'delivered');
 
     // List records
-    const all = await listTrackingRecordsAction({ instanceId: TEST_TENANT });
+    const all = await listTrackingRecordsAction({ accessToken: 'test-token' });
     assert.strictEqual(all.length, 1);
   });
 

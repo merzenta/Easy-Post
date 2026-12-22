@@ -84,33 +84,28 @@ export class PrismaMerchantSettingsRepository implements IMerchantSettingsReposi
     };
   }
 
-  async getSettings(instanceId: string): Promise<MerchantSettings | null> {
+  async getPersistedSettings(instanceId: string): Promise<MerchantSettings | null> {
     const row = await this.prisma.merchantSettings.findUnique({
       where: { instanceId },
     });
-    if (!row) {
-      return getDefaultSettings(instanceId);
-    }
-    return this.mapToDomain(row);
+    return row ? this.mapToDomain(row) : null;
+  }
+
+  async getSettings(instanceId: string): Promise<MerchantSettings | null> {
+    return (await this.getPersistedSettings(instanceId)) ?? getDefaultSettings(instanceId);
   }
 
   async saveSettings(instanceId: string, settings: Partial<MerchantSettings>): Promise<MerchantSettings> {
-    const existing = await this.prisma.merchantSettings.findUnique({
-      where: { instanceId },
-    });
-
-    const encryptedKey =
-      settings.apiKey !== undefined ? encryptCredential(settings.apiKey) : (existing?.apiKeyEncrypted ?? '');
-
+    const encryptedKey = settings.apiKey === undefined ? undefined : encryptCredential(settings.apiKey);
     const encryptedWebhook =
-      settings.webhookSecret !== undefined ? encryptCredential(settings.webhookSecret) : existing?.webhookSecret;
+      settings.webhookSecret === undefined ? undefined : encryptCredential(settings.webhookSecret);
 
     const row = await this.prisma.merchantSettings.upsert({
       where: { instanceId },
       create: {
         instanceId,
         environment: settings.environment || 'TEST',
-        apiKeyEncrypted: encryptedKey,
+        apiKeyEncrypted: encryptedKey ?? '',
         webhookSecret: encryptedWebhook,
         defaultLabelFormat: settings.defaultLabelFormat || 'PDF',
         merchantLocation: (settings.merchantLocation as any) || {
@@ -144,7 +139,7 @@ export class PrismaMerchantSettingsRepository implements IMerchantSettingsReposi
         ...(settings.carrierAccounts && { carrierAccounts: settings.carrierAccounts as any }),
         ...(settings.handlingFeeType && { handlingFeeType: settings.handlingFeeType }),
         ...(settings.handlingFeeValue !== undefined && { handlingFeeValue: settings.handlingFeeValue }),
-        ...(settings.freeShippingThreshold !== undefined && { freeShippingThreshold: settings.freeShippingThreshold }),
+        ...('freeShippingThreshold' in settings && { freeShippingThreshold: settings.freeShippingThreshold ?? null }),
         ...(settings.fallbackRate !== undefined && { fallbackRate: settings.fallbackRate }),
         ...(settings.defaultItemWeightOz !== undefined && { defaultItemWeightOz: settings.defaultItemWeightOz }),
       },
@@ -163,7 +158,7 @@ export class PrismaMerchantSettingsRepository implements IMerchantSettingsReposi
 // 2. Shipments Repository (Prisma)
 // -------------------------------------------------------------
 export class PrismaShipmentRepository implements IShipmentRepository {
-  constructor(private prisma: PrismaClient = defaultPrisma) {}
+  constructor(private prisma: Pick<PrismaClient, 'shipment'> = defaultPrisma) {}
 
   private mapToDomain(row: any): EasyPostShipment {
     return {
@@ -206,44 +201,55 @@ export class PrismaShipmentRepository implements IShipmentRepository {
     };
   }
 
+  private shipmentData(shipment: EasyPostShipment) {
+    return {
+      id: shipment.id,
+      instanceId: shipment.instance_id,
+      wixOrderId: shipment.wix_order_id || '',
+      easypostShipmentId: shipment.easypost_shipment_id,
+      status: shipment.status || 'CREATED',
+      carrier: shipment.carrier || 'USPS',
+      service: shipment.service || 'Priority',
+      rateId: shipment.rate_id ?? null,
+      rateAmount: shipment.rate_amount ?? 0.0,
+      rateCurrency: shipment.rate_currency || 'USD',
+      trackingCode: shipment.tracking_code ?? null,
+      trackerId: shipment.tracker_id ?? null,
+      labelUrl: shipment.label_url ?? null,
+      labelFormat: shipment.label_format || 'PDF',
+      wixFulfillmentId: shipment.wix_fulfillment_id ?? null,
+      senderAddress: (shipment.sender_address as any) || {},
+      recipientAddress: (shipment.recipient_address as any) || {},
+      parcelData: (shipment.parcel as any) || {},
+      customsInfo: shipment.customs_info ? (shipment.customs_info as any) : undefined,
+      ratesData: (shipment.rates as any) || [],
+      scanFormId: shipment.scan_form_id ?? null,
+      items: {
+        create: (shipment.items || []).map((it) => ({
+          itemId: it.item_id || 'item-1',
+          title: it.title || 'Item',
+          quantity: it.quantity ?? 1,
+          weightOz: it.weight_oz ?? 16,
+          lengthIn: it.length_in,
+          widthIn: it.width_in,
+          heightIn: it.height_in,
+          price: it.price,
+        })),
+      },
+    };
+  }
+
+  async startLabelPurchase(shipment: EasyPostShipment): Promise<void> {
+    // A unique EasyPost shipment ID admits only one purchase attempt per quote.
+    await this.prisma.shipment.create({
+      data: this.shipmentData({ ...shipment, status: 'LABEL_PENDING' }),
+    });
+  }
+
   async saveShipment(shipment: EasyPostShipment): Promise<EasyPostShipment> {
     const row = await this.prisma.shipment.upsert({
-      where: { easypostShipmentId: shipment.easypost_shipment_id },
-      create: {
-        id: shipment.id,
-        instanceId: shipment.instance_id,
-        wixOrderId: shipment.wix_order_id || '',
-        easypostShipmentId: shipment.easypost_shipment_id,
-        status: shipment.status || 'CREATED',
-        carrier: shipment.carrier || 'USPS',
-        service: shipment.service || 'Priority',
-        rateId: shipment.rate_id ?? null,
-        rateAmount: shipment.rate_amount ?? 0.0,
-        rateCurrency: shipment.rate_currency || 'USD',
-        trackingCode: shipment.tracking_code ?? null,
-        trackerId: shipment.tracker_id ?? null,
-        labelUrl: shipment.label_url ?? null,
-        labelFormat: shipment.label_format || 'PDF',
-        wixFulfillmentId: shipment.wix_fulfillment_id ?? null,
-        senderAddress: (shipment.sender_address as any) || {},
-        recipientAddress: (shipment.recipient_address as any) || {},
-        parcelData: (shipment.parcel as any) || {},
-        customsInfo: shipment.customs_info ? (shipment.customs_info as any) : undefined,
-        ratesData: (shipment.rates as any) || [],
-        scanFormId: shipment.scan_form_id ?? null,
-        items: {
-          create: (shipment.items || []).map((it) => ({
-            itemId: it.item_id || 'item-1',
-            title: it.title || 'Item',
-            quantity: it.quantity ?? 1,
-            weightOz: it.weight_oz ?? 16,
-            lengthIn: it.length_in,
-            widthIn: it.width_in,
-            heightIn: it.height_in,
-            price: it.price,
-          })),
-        },
-      },
+      where: { easypostShipmentId: shipment.easypost_shipment_id, instanceId: shipment.instance_id },
+      create: this.shipmentData(shipment),
       update: {
         status: shipment.status,
         ...(shipment.wix_order_id ? { wixOrderId: shipment.wix_order_id } : {}),
@@ -322,10 +328,10 @@ export class PrismaShipmentRepository implements IShipmentRepository {
 
   async deleteShipment(instanceId: string, shipmentId: string): Promise<boolean> {
     try {
-      await this.prisma.shipment.deleteMany({
-        where: { instanceId, id: shipmentId },
+      const result = await this.prisma.shipment.deleteMany({
+        where: { instanceId, id: shipmentId, status: { not: 'LABEL_PENDING' } },
       });
-      return true;
+      return result.count > 0;
     } catch {
       return false;
     }
@@ -339,9 +345,14 @@ export class PrismaShipmentRepository implements IShipmentRepository {
   ): Promise<EasyPostShipment | null> {
     try {
       const row = await this.prisma.shipment.update({
-        where: { id: shipmentId },
+        where: { id: shipmentId, instanceId, ...(status === 'CANCELLED' ? { status: 'CREATED' } : {}) },
         data: {
           status,
+          rateId: extra?.rate_id,
+          rateAmount: extra?.rate_amount,
+          rateCurrency: extra?.rate_currency,
+          carrier: extra?.carrier,
+          service: extra?.service,
           ...(extra?.tracking_code && { trackingCode: extra.tracking_code }),
           ...(extra?.tracker_id && { trackerId: extra.tracker_id }),
           ...(extra?.label_url && { labelUrl: extra.label_url }),
@@ -382,7 +393,7 @@ export class PrismaScanFormRepository implements IScanFormRepository {
 
   async saveScanForm(scanForm: EasyPostScanForm): Promise<EasyPostScanForm> {
     const row = await this.prisma.scanFormOrder.upsert({
-      where: { easypostScanFormId: scanForm.easypost_scan_form_id },
+      where: { easypostScanFormId: scanForm.easypost_scan_form_id, instanceId: scanForm.instance_id },
       create: {
         id: scanForm.id,
         instanceId: scanForm.instance_id,
@@ -456,7 +467,7 @@ export class PrismaTrackingRepository implements ITrackingRepository {
 
   async saveTrackingRecord(record: EasyPostTrackingRecord): Promise<EasyPostTrackingRecord> {
     const row = await this.prisma.trackingRecord.upsert({
-      where: { trackingCode: record.tracking_code },
+      where: { trackingCode: record.tracking_code, instanceId: record.instance_id },
       create: {
         id: record.id,
         instanceId: record.instance_id,

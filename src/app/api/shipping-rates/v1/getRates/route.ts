@@ -126,6 +126,12 @@ wixAppClient.shippingRates.provideHandlers({
       });
 
       // 3. Check Cache (5-Minute TTL)
+      const threshold = settings.freeShippingThreshold;
+      const freeShipping =
+        threshold !== undefined &&
+        threshold > 0 &&
+        (request.lineItems || []).reduce((sum, item) => sum + (Number(item.price) || 0) * (item.quantity || 1), 0) >=
+          threshold;
       const cacheKey = generateRateCacheKey(
         instanceId,
         {
@@ -135,6 +141,9 @@ wixAppClient.shippingRates.provideHandlers({
           city: destCity,
         },
         packing.parcel,
+        settings.updatedAt,
+        currency,
+        freeShipping,
       );
 
       const cached = getCachedRates<ShippingOption[]>(cacheKey);
@@ -155,8 +164,7 @@ wixAppClient.shippingRates.provideHandlers({
       }
 
       // Check if credentials are ready
-      const hasCredentials = await merchantSettingsRepo.hasConfiguredCredentials(instanceId);
-      if (!hasCredentials) {
+      if (!settings.apiKey?.trim()) {
         return createFallbackResponse(settings.fallbackRate, 'Credentials not yet configured');
       }
 
@@ -257,15 +265,7 @@ wixAppClient.shippingRates.provideHandlers({
         }
 
         // Apply free shipping threshold if set
-        if (settings.freeShippingThreshold !== undefined && settings.freeShippingThreshold > 0) {
-          const cartTotal = (request.lineItems || []).reduce(
-            (sum, item) => sum + (Number(item.price) || 0) * (item.quantity || 1),
-            0,
-          );
-          if (cartTotal >= settings.freeShippingThreshold) {
-            cost = 0.0;
-          }
-        }
+        if (freeShipping) cost = 0.0;
 
         const deliveryWindow = epRate.delivery_days
           ? `${epRate.delivery_days} business day${epRate.delivery_days > 1 ? 's' : ''}`

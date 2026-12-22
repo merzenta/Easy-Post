@@ -1,7 +1,10 @@
 'use client';
 
 import React, { useState, useMemo } from 'react';
-import { Card, Table, Badge, Button, Box, Text, Loader, EmptyState } from '@wix/design-system';
+import { DataTable, Status } from '../DataTable';
+import { Icon } from '../PageHeader';
+import { EmptyState } from '@wix/design-system';
+import { MetricsSkeleton } from '../Skeletons';
 import { useSearchOrders } from '@/app/client-hooks/wix-orders';
 import { useShipments, useSyncOrderFulfillment } from '@/app/client-hooks/shipments';
 import { useSDK } from '@/app/utils/wix-sdk.client-only';
@@ -22,14 +25,13 @@ export function OrdersTab({ onNavigateTab }: { onNavigateTab?: (tab: string) => 
   const [selectedOrder, setSelectedOrder] = useState<ShipmentModalOrder | null>(null);
   const [isFulfillModalOpen, setIsFulfillModalOpen] = useState(false);
   const [syncingOrderId, setSyncingOrderId] = useState<string | null>(null);
-
   // Shipment Details Modal State
   const [detailsShipment, setDetailsShipment] = useState<EasyPostShipment | null>(null);
   const [detailsOrderNumber, setDetailsOrderNumber] = useState<string>('');
   const [detailsOrder, setDetailsOrder] = useState<any>(null);
   const [isDetailsModalOpen, setIsDetailsModalOpen] = useState(false);
 
-  const orders = ordersData?.orders || [];
+  const orders: any[] = ordersData?.orders || [];
   const isLoading = isOrdersLoading || isShipmentsLoading;
 
   // Index shipments by wix_order_id for O(1) row lookup
@@ -107,7 +109,7 @@ export function OrdersTab({ onNavigateTab }: { onNavigateTab?: (tab: string) => 
     const location =
       recipient.city || recipient.state
         ? `${recipient.city}${recipient.city && recipient.state ? ', ' : ''}${recipient.state} ${recipient.zip} (${recipient.country})`.trim()
-        : 'Standard Destination';
+        : 'Standard destination';
 
     const parsedTotal = extractAmountFromPrice(order.priceSummary?.total?.amount ?? order.priceSummary?.total);
     const orderTotal = parsedTotal !== null ? `$${parsedTotal}` : '$0.00';
@@ -134,7 +136,7 @@ export function OrdersTab({ onNavigateTab }: { onNavigateTab?: (tab: string) => 
     const fulfillmentStatus = order.fulfillmentStatus || 'UNFULFILLED';
     const isFulfilled = fulfillmentStatus === 'FULFILLED' || hasLabel;
 
-    const rawShippingTitle = order.shippingInfo?.title || 'Standard Shipping';
+    const rawShippingTitle = order.shippingInfo?.title || 'Standard shipping';
     const parts = rawShippingTitle.split('—').map((s: string) => s.trim());
     const formattedShippingTitle =
       parts.length === 2 ? formatCarrierService(parts[0], parts[1]) : formatCarrierService(undefined, rawShippingTitle);
@@ -170,168 +172,113 @@ export function OrdersTab({ onNavigateTab }: { onNavigateTab?: (tab: string) => 
     };
   });
 
+  const total = tableData.reduce((sum, row) => sum + Number(row.total.slice(1)), 0);
   return (
-    <Box direction='vertical' gap='SP4'>
-      <Card hideOverflow>
-        <Card.Header
-          title='Store Orders & EasyPost Lodgement'
-          subtitle='Select store orders to pack into parcels, compare live carrier rates, and print postage labels.'
-        />
-        <Card.Divider />
-        {isLoading ? (
-          <Card.Content>
-            <Box height='250px' verticalAlign='middle' align='center'>
-              <Loader size='medium' />
-            </Box>
-          </Card.Content>
-        ) : tableData.length === 0 ? (
-          <Card.Content>
+    <>
+      {isLoading ? <MetricsSkeleton /> : (
+        <section className='ep-metrics'>
+          {[
+            ['Store orders', orders.length, 'Synced from Wix Stores', 'Package'],
+            ['Unfulfilled', tableData.filter((row) => !row.isFulfilled).length, 'Awaiting shipment', 'Clock'],
+            [
+              'Total order value',
+              '$' + total.toFixed(2),
+              'Across ' + orders.length + (orders.length === 1 ? ' order' : ' orders'),
+              'Wallet',
+            ],
+          ].map(([title, value, note, icon]) => (
+            <article key={title}>
+              <div>
+                {title}
+                <Icon name={String(icon)} />
+              </div>
+              <strong>{value}</strong>
+              <small>{note}</small>
+            </article>
+          ))}
+        </section>
+      )}
+      <DataTable
+        title='Store orders'
+        icon='ShoppingCart1'
+        description='Create shipments, compare carrier rates, and print postage labels.'
+        rows={tableData}
+        noun='order'
+        loading={isLoading}
+        empty={
+          !orders.length ? (
             <EmptyState
               title='No store orders found'
               subtitle='When customers purchase from your Wix Store, orders will appear here ready for EasyPost fulfillment.'
             />
-          </Card.Content>
-        ) : (
-          <div style={{ width: '100%', overflowX: 'auto' }}>
-            <div style={{ minWidth: '1080px', width: '100%' }}>
-              <Table
-                data={tableData}
-                columns={[
-                  {
-                    title: 'Order #',
-                    render: (row) => <Text weight='bold'>#{row.number}</Text>,
-                    width: '85px',
-                  },
-                  {
-                    title: 'Date',
-                    render: (row) => <Text size='small'>{row.createdDate}</Text>,
-                    width: '100px',
-                  },
-                  {
-                    title: 'Customer',
-                    render: (row) => (
-                      <div
-                        style={{
-                          minWidth: 0,
-                          maxWidth: '125px',
-                          overflow: 'hidden',
-                          textOverflow: 'ellipsis',
-                          whiteSpace: 'nowrap',
-                        }}
-                      >
-                        <Text size='small' ellipsis title={row.customer}>
-                          {row.customer}
-                        </Text>
-                      </div>
-                    ),
-                    width: '130px',
-                  },
-                  {
-                    title: 'Destination',
-                    render: (row) => (
-                      <div style={{ minWidth: 0, maxWidth: '165px', overflow: 'hidden', wordBreak: 'break-word' }}>
-                        <Text size='small' style={{ wordBreak: 'break-word' }}>
-                          {row.location}
-                        </Text>
-                      </div>
-                    ),
-                    width: '170px',
-                  },
-                  {
-                    title: 'Shipping Option',
-                    render: (row) => (
-                      <div style={{ minWidth: 0, maxWidth: '175px', overflow: 'hidden', wordBreak: 'break-word' }}>
-                        <Text size='small' style={{ wordBreak: 'break-word' }}>
-                          {row.shippingMethod}
-                        </Text>
-                      </div>
-                    ),
-                    width: '180px',
-                  },
-                  {
-                    title: 'Total',
-                    render: (row) => (
-                      <Text size='small' weight='bold'>
-                        {row.total}
-                      </Text>
-                    ),
-                    width: '85px',
-                  },
-                  {
-                    title: 'Status',
-                    render: (row) => {
-                      if (row.hasLabel) {
-                        return (
-                          <Badge skin='success' size='small'>
-                            {row.matchedShipment?.carrier ? `${row.matchedShipment.carrier} Labeled` : 'Labeled'}
-                          </Badge>
-                        );
-                      }
-                      return (
-                        <Badge skin={row.isFulfilled ? 'success' : 'warning'} size='small'>
-                          {row.isFulfilled ? 'Fulfilled' : 'Unfulfilled'}
-                        </Badge>
-                      );
-                    },
-                    width: '130px',
-                  },
-                  {
-                    title: 'Action',
-                    render: (row) => {
-                      if (row.hasLabel && row.matchedShipment?.label_url) {
-                        return (
-                          <Box gap='SP1' verticalAlign='middle'>
-                            <Button
-                              size='tiny'
-                              priority='primary'
-                              onClick={() => handlePrintLabel(row.matchedShipment!.label_url!)}
-                            >
-                              Print Label
-                            </Button>
-                            <Button
-                              size='tiny'
-                              priority='secondary'
-                              onClick={() => handleOpenDetailsModal(row.matchedShipment!, row.number, row.rawOrder)}
-                            >
-                              View Details
-                            </Button>
-                            {row.fulfillmentStatus !== 'FULFILLED' && !row.matchedShipment.wix_fulfillment_id && (
-                              <Button
-                                size='tiny'
-                                priority='secondary'
-                                skin='standard'
-                                disabled={syncingOrderId === row.id}
-                                onClick={() => handleSyncFulfillment(row)}
-                              >
-                                {syncingOrderId === row.id ? 'Syncing...' : 'Sync Wix'}
-                              </Button>
-                            )}
-                          </Box>
-                        );
-                      }
-
-                      return (
-                        <Button size='tiny' priority='primary' onClick={() => handleOpenFulfillModal(row.rawOrder)}>
-                          Create Shipment
-                        </Button>
-                      );
-                    },
-                    width: '180px',
-                  },
-                ]}
-              >
-                <Table.Content />
-              </Table>
-            </div>
-          </div>
-        )}
-      </Card>
-
+          ) : null
+        }
+        columns={[
+          { title: 'Order', kind: 'id', render: (r) => '#' + r.number },
+          { title: 'Date', render: (r) => r.createdDate },
+          { title: 'Customer', render: (r) => r.customer },
+          {
+            title: 'Destination',
+            render: (r) => (
+              <>
+                {r.location}
+                <small className='secondary'>{r.shippingMethod}</small>
+              </>
+            ),
+          },
+          { title: 'Shipping option', kind: 'wide', render: (r) => r.shippingMethod },
+          { title: 'Total', kind: 'amount', render: (r) => r.total },
+          {
+            title: 'Status',
+            kind: 'status',
+            render: (r) => (
+              <Status tone={r.isFulfilled ? 'success' : 'warning'}>
+                {r.hasLabel
+                  ? ((r.matchedShipment?.carrier || '') + ' Labeled').trim()
+                  : r.isFulfilled
+                    ? 'Fulfilled'
+                    : 'Unfulfilled'}
+              </Status>
+            ),
+          },
+          {
+            title: 'Action',
+            kind: 'action',
+            render: (r) =>
+              r.hasLabel && r.matchedShipment?.label_url ? (
+                <>
+                  <button className='primary' onClick={() => handlePrintLabel(r.matchedShipment!.label_url!)}>
+                    Print label
+                  </button>
+                  <button onClick={() => handleOpenDetailsModal(r.matchedShipment!, r.number, r.rawOrder)}>
+                    View shipment
+                  </button>
+                  {r.hasLabel && r.fulfillmentStatus !== 'FULFILLED' && !r.matchedShipment.wix_fulfillment_id && (
+                    <button disabled={syncingOrderId === r.id} onClick={() => handleSyncFulfillment(r)}>
+                      {syncingOrderId === r.id ? 'Syncing…' : 'Sync Wix'}
+                    </button>
+                  )}
+                </>
+              ) : r.isFulfilled ? (
+                <span className='ep-action-complete' role='status'>No shipping action</span>
+              ) : (
+                <button className='primary' onClick={() => handleOpenFulfillModal(r.rawOrder)}>
+                  Create shipment
+                </button>
+              ),
+          },
+        ]}
+      />
       {/* Shipment Preparation / Purchase Modal */}
       {isFulfillModalOpen && selectedOrder && (
         <ShipmentPreparationModal
           isOpen={isFulfillModalOpen}
           order={selectedOrder}
+          onPurchased={() => {
+            setSelectedOrder(null);
+            setIsFulfillModalOpen(false);
+            onNavigateTab?.('shipments');
+          }}
           onClose={() => {
             setIsFulfillModalOpen(false);
             setSelectedOrder(null);
@@ -348,6 +295,7 @@ export function OrdersTab({ onNavigateTab }: { onNavigateTab?: (tab: string) => 
               window.dispatchEvent(new PopStateEvent('popstate'));
             }
           }}
+          onNavigateToBilling={onNavigateTab ? () => onNavigateTab('billing') : undefined}
         />
       )}
 
@@ -365,6 +313,6 @@ export function OrdersTab({ onNavigateTab }: { onNavigateTab?: (tab: string) => 
           }}
         />
       )}
-    </Box>
+    </>
   );
 }

@@ -1,10 +1,13 @@
 'use client';
 
 import React, { useCallback, useEffect, useState } from 'react';
-import { Box, Breadcrumbs, Button, Loader, Page, Tabs } from '@wix/design-system';
+import { useSearchParams } from 'next/navigation';
+import { Box, Button } from '@wix/design-system';
+import { SettingsSkeleton, Shimmer } from './Skeletons';
 import { useSDK } from '@/app/utils/wix-sdk.client-only';
 import { ShippingAppData } from '@/app/types/app-data.model';
-import { WixPageId } from '@/app/utils/navigation.const';
+import { AppNavigation } from './AppNavigation';
+import { PageHeader, EnvironmentNotice } from './PageHeader';
 import { useSetShippingAppData, useShippingAppData } from '@/app/client-hooks/app-data';
 import testIds from '@/app/utils/test-ids';
 import { isTestingToken } from '@/app/utils/access-token';
@@ -16,9 +19,21 @@ import { TrackingTab } from '@/app/dashboard/parts/tabs/TrackingTab';
 import { BillingTab } from '@/app/dashboard/parts/tabs/BillingTab';
 import { SettingsTab } from '@/app/dashboard/parts/tabs/SettingsTab';
 
-export const ShippingRatesPageContent = ({}: {}) => {
+export const ShippingRatesPageContent = ({
+  testMode = false,
+  banner,
+  setupComplete = false,
+  initialTab = 'orders',
+  onDismissSetupComplete,
+}: {
+  testMode?: boolean;
+  banner?: React.ReactNode;
+  setupComplete?: boolean;
+  initialTab?: string;
+  onDismissSetupComplete?: () => void;
+}) => {
   const {
-    dashboard: { showToast, navigate },
+    dashboard: { showToast },
   } = useSDK();
 
   const persistShippingAppData = useSetShippingAppData();
@@ -31,20 +46,10 @@ export const ShippingRatesPageContent = ({}: {}) => {
     setCurrentShippingAppData(persistedShippingAppData);
   }, [persistedShippingAppData]);
 
-  const [activeTab, setActiveTab] = useState<string>('orders');
-
-  useEffect(() => {
-    if (typeof window !== 'undefined') {
-      const params = new URLSearchParams(window.location.search);
-      const tabParam = params.get('tab');
-      const token = params.get('accessToken');
-      if (tabParam) {
-        setActiveTab(tabParam);
-      } else if (token && isTestingToken(token)) {
-        setActiveTab('settings');
-      }
-    }
-  }, []);
+  const params = useSearchParams();
+  const [activeTab, setActiveTab] = useState(
+    () => params.get('tab') || (isTestingToken(params.get('accessToken') ?? undefined) ? 'settings' : initialTab),
+  );
 
   const [loading, setLoading] = useState(false);
 
@@ -77,60 +82,45 @@ export const ShippingRatesPageContent = ({}: {}) => {
         >
           Cancel
         </Button>
-        <Button onClick={onSave}>{loading ? <Loader size='tiny' /> : 'Save'}</Button>
+        <Button onClick={onSave} disabled={loading} ariaLabel={loading ? 'Saving' : 'Save'}>
+          {loading ? <Shimmer width={36} /> : 'Save'}
+        </Button>
       </Box>
     ),
     [loading, onSave, persistedShippingAppData],
   );
 
   return (
-    <Page height='100vh' dataHook={testIds.DASHBOARD.WRAPPER}>
-      <Page.Header
-        actionsBar={<ButtonsBar />}
-        breadcrumbs={
-          <Breadcrumbs
-            activeId='2'
-            items={[
-              { id: WixPageId.MANAGE_APPS, value: 'Apps' },
-              { id: 'shipping-app-page', value: 'EasyPost Integration', disabled: true },
-            ]}
-            onClick={({ id }) => navigate(id as string)}
-          />
-        }
-        title='EasyPost Shipping & Fulfillment'
-        subtitle='Multi-carrier live rates (USPS, FedEx, UPS, DHL), automated postage labels, SCAN forms, and package tracking.'
-      />
-      <Page.Content>
-        {isLoadingAppData ? (
-          <Box align='center' verticalAlign='middle' height='300px'>
-            <Loader size='medium' />
-          </Box>
-        ) : (
-          <Box direction='vertical' gap='SP4'>
-            <Tabs
-              activeId={activeTab}
-              onClick={(tab) => setActiveTab(tab.id as string)}
-              items={[
-                { id: 'orders', title: 'Orders & Fulfillment' },
-                { id: 'shipments', title: 'Shipments & Labels' },
-                { id: 'manifests', title: 'SCAN Forms / Manifests' },
-                { id: 'tracking', title: 'Live Tracking' },
-                { id: 'billing', title: 'Plans & Billing' },
-                { id: 'settings', title: 'Carrier & API Settings' },
-              ]}
-            />
-
-            {activeTab === 'orders' && <OrdersTab onNavigateTab={(tab) => setActiveTab(tab)} />}
-            {activeTab === 'shipments' && <ShipmentsTab />}
-            {activeTab === 'manifests' && <ManifestsTab />}
-            {activeTab === 'tracking' && <TrackingTab />}
-            {activeTab === 'billing' && <BillingTab onNavigateTab={(tab) => setActiveTab(tab)} />}
-            {activeTab === 'settings' && (
-              <SettingsTab currentAppData={currentShippingAppData} onAppDataChange={setCurrentShippingAppData} />
+    <main className='ep-app' data-hook={testIds.DASHBOARD.WRAPPER}>
+      <PageHeader />
+      <AppNavigation active={activeTab} select={setActiveTab} testMode={testMode} />
+      <div className='ep-content'>
+        {testMode && <EnvironmentNotice />}
+        {activeTab === 'orders' && banner}
+        {activeTab === 'orders' && setupComplete && (
+          <div className='onboarding-setup-complete' role='status'>
+            <strong>Shipping setup complete</strong>
+            <span>Your connection, origin and preferences have been saved.</span>
+            {onDismissSetupComplete && (
+              <Button priority='secondary' onClick={onDismissSetupComplete}>
+                Dismiss
+              </Button>
             )}
-          </Box>
+          </div>
         )}
-      </Page.Content>
-    </Page>
+        {activeTab === 'orders' && <OrdersTab onNavigateTab={(tab) => setActiveTab(tab)} />}
+        {activeTab === 'shipments' && <ShipmentsTab />}
+        {activeTab === 'manifests' && <ManifestsTab />}
+        {activeTab === 'tracking' && <TrackingTab />}
+        {activeTab === 'billing' && <BillingTab onNavigateTab={(tab) => setActiveTab(tab)} />}
+        {activeTab === 'settings' && isLoadingAppData && <SettingsSkeleton />}
+        {activeTab === 'settings' && !isLoadingAppData && (
+          <>
+            {currentShippingAppData !== persistedShippingAppData && <ButtonsBar />}
+            <SettingsTab currentAppData={currentShippingAppData} onAppDataChange={setCurrentShippingAppData} />
+          </>
+        )}
+      </div>
+    </main>
   );
 };

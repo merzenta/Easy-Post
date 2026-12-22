@@ -9,3 +9,14 @@ export const useAccessToken = () => {
     ? Promise.resolve(searchParams.get('accessToken'))
     : dashboard.getAccessToken?.();
 };
+
+export function useDashboardIdentity() {
+  const { dashboard } = useSDK();
+  const params = useSearchParams();
+  const signedInstance = params.get('instance');
+  return async () => {
+    if (signedInstance) return { signedInstance };
+    const accessToken = (await dashboard.getAccessToken?.()) ?? params.get('accessToken') ?? undefined;
+    return { accessToken };
+  };
+}

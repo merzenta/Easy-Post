@@ -96,7 +96,7 @@ test('Persistent Disk Logger & Dedicated Stream Separation', async (t) => {
     const errEntry = JSON.parse(content[0]);
     assert.strictEqual(errEntry.action, 'TEST_ERROR_ACTION');
     assert.strictEqual(errEntry.level, 'error');
-    assert.strictEqual(errEntry.error.message, 'Simulated failure');
+    assert.strictEqual(errEntry.error.message, 'Operation failed');
   });
 
   await t.test('writes rate queries specifically to spi-rates.log', async () => {
@@ -177,12 +177,10 @@ test('Persistent Disk Logger & Dedicated Stream Separation', async (t) => {
     assert.strictEqual(reqEntry.durationMs, 45);
     assert.strictEqual(reqEntry.ip, '203.0.113.195');
 
-    // Security verification: sensitive headers and body must be redacted
-    assert.strictEqual(reqEntry.headers.authorization, '[REDACTED]');
-    assert.strictEqual(reqEntry.headers.cookie, '[REDACTED]');
-    assert.strictEqual(reqEntry.body.apiKey, '[REDACTED]');
-    assert.strictEqual(reqEntry.body.accountNumber, '******7890');
-    assert.strictEqual(reqEntry.body.shippingDestination.postalCode, '3000');
+    assert.strictEqual(reqEntry.headers, undefined);
+    assert.strictEqual(reqEntry.query, undefined);
+    assert.strictEqual(reqEntry.body, undefined);
+    assert.strictEqual(reqEntry.url.includes('?'), false);
   });
 });
 

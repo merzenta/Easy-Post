@@ -18,7 +18,28 @@ export interface CreateShipmentOptions {
   reference?: string;
 }
 
+export class PurchaseRejected extends Error {}
+
+/** Convert provider error details to customer-safe guidance. Never return raw carrier text. */
+export function purchaseRejectionMessage(error: { statusCode?: number; code?: string; message?: string }) {
+  const detail = [error.code, error.message].filter((value) => typeof value === 'string').join(' ');
+  if (error.statusCode === 402 || /insufficient.*(fund|balance)|payment|billing|wallet|credit.card/i.test(detail))
+    return 'EasyPost could not charge for postage. Check your EasyPost wallet balance and payment method, then retry.';
+  if (error.statusCode === 401 || error.statusCode === 403 || /credential|unauthoriz|forbidden|api.key/i.test(detail))
+    return 'EasyPost or the carrier rejected your account connection. Check your API key and carrier account in EasyPost.';
+  if (error.statusCode === 404 || /rate.*(expired|invalid|not.found|unavailable)|shipment.*not.found/i.test(detail))
+    return 'The shipment or selected shipping rate is no longer available. Recalculate rates and select a new rate.';
+  if (/address|postal|zip.code|city|state|country/i.test(detail))
+    return 'The carrier rejected the shipping address. Check the sender and recipient addresses and recalculate rates.';
+  if (/weight|dimension|length|width|height|girth|parcel/i.test(detail))
+    return 'The carrier rejected the package details. Check the weight and dimensions and recalculate rates.';
+  if (/customs|declaration/i.test(detail))
+    return 'The carrier requires valid customs information. Review the shipment customs details before retrying.';
+  return 'EasyPost or the carrier rejected the label purchase. Check the shipping details, carrier account and selected rate in EasyPost, then recalculate rates.';
+}
 export interface PurchasedShipmentResult {
+  mode?: string;
+  exactRate?: string;
   shipmentId: string;
   trackingCode: string;
   labelUrl: string;
@@ -29,6 +50,38 @@ export interface PurchasedShipmentResult {
   rateCurrency: string;
   carrier: string;
   service: string;
+}
+
+export type CarrierRateIssue = { carrier: string; reasons: string[] };
+
+// Carrier messages can contain account or address data. Send only actionable summaries to the dashboard.
+function rateIssueReason(message: string) {
+  if (/credentials?|authenticat|unauthorized|api key|account (?:is )?(?:invalid|inactive|disabled)/i.test(message))
+    return 'Check the carrier account connection in EasyPost.';
+  if (/timeout|timed out|temporarily unavailable/i.test(message)) return 'Service unavailable. Try again later.';
+  if (/customs|customs_info/i.test(message)) return 'Check the customs information for this shipment.';
+  if (/postal|zip code|zipcode/i.test(message)) return 'Check the origin and destination postal codes.';
+  if (/weight|weigh|ounces?|\boz\b/i.test(message)) return 'Check the package weight against carrier limits.';
+  if (/dimension|length|width|height|girth/i.test(message))
+    return 'Check the package dimensions against carrier limits.';
+  if (/origin|ship.from|from.address/i.test(message)) return 'Check the ship-from address and country.';
+  if (/destination|ship.to|to.address/i.test(message)) return 'Check the destination address and country.';
+  if (/international|domestic|country|route/i.test(message)) return 'Check whether the carrier serves this route.';
+  return 'No quote for this shipment. Check service availability in EasyPost.';
+}
+
+function getRateIssues(messages: unknown): CarrierRateIssue[] {
+  const issues = new Map<string, Set<string>>();
+  if (!Array.isArray(messages)) return [];
+  for (const entry of messages) {
+    if (entry?.type !== 'rate_error') continue;
+    const carrier =
+      typeof entry.carrier === 'string' && entry.carrier.trim() ? entry.carrier.trim() : 'Unknown carrier';
+    const reasons = issues.get(carrier) ?? new Set<string>();
+    reasons.add(rateIssueReason(typeof entry.message === 'string' ? entry.message : ''));
+    issues.set(carrier, reasons);
+  }
+  return Array.from(issues, ([carrier, reasons]) => ({ carrier, reasons: Array.from(reasons) }));
 }
 
 export class EasyPostService {
@@ -68,6 +121,7 @@ export class EasyPostService {
   async getRates(options: CreateShipmentOptions): Promise<{
     shipmentId: string;
     rates: EasyPostRateOption[];
+    rateIssues: CarrierRateIssue[];
   }> {
     try {
       const payload: Record<string, unknown> = {
@@ -152,6 +206,7 @@ export class EasyPostService {
       return {
         shipmentId: shipment.id,
         rates,
+        rateIssues: getRateIssues(shipment.messages),
       };
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : String(err);
@@ -165,49 +220,50 @@ export class EasyPostService {
   /**
    * Buy a postage label for an existing shipment using the selected rate ID.
    */
+  private purchased(
+    bought: Awaited<ReturnType<EasyPostClient['Shipment']['retrieve']>>,
+    rateId: string,
+  ): PurchasedShipmentResult {
+    const selected = bought.selected_rate;
+    const label = bought.postage_label;
+    const labelUrl = label?.label_url || label?.label_pdf_url || label?.label_zpl_url;
+    if (!labelUrl || !selected?.currency || !selected.rate) throw new Error('Purchase confirmation pending');
+    return {
+      mode: (bought as { mode?: string }).mode,
+      shipmentId: bought.id,
+      trackingCode: bought.tracking_code || '',
+      trackerId: bought.tracker?.id,
+      labelUrl,
+      publicUrl: bought.tracker?.public_url || undefined,
+      rateId: selected.id || rateId,
+      rateAmount: Number(selected.rate),
+      exactRate: String(selected.rate),
+      rateCurrency: selected.currency,
+      carrier: selected.carrier || '',
+      service: selected.service || '',
+    };
+  }
+
+  async inspectPurchase(id: string) {
+    const shipment = await this.client.Shipment.retrieve(id);
+    if (shipment.id !== id) throw new Error('Shipment identity mismatch');
+    return {
+      mode: (shipment as { mode?: string }).mode,
+      purchased: shipment.postage_label ? this.purchased(shipment, '') : null,
+    };
+  }
+
   async buyShipment(shipmentId: string, rateId: string, insuranceAmount?: number): Promise<PurchasedShipmentResult> {
     try {
-      logger.info('EASYPOST_BUY_LABEL', 'Buying EasyPost shipping label', { shipmentId, rateId, insuranceAmount });
-
-      const bought = await this.client.Shipment.buy(shipmentId, rateId, insuranceAmount || null);
-
-      const labelUrl =
-        bought.postage_label?.label_url ||
-        bought.postage_label?.label_pdf_url ||
-        bought.postage_label?.label_zpl_url ||
-        '';
-
-      const trackingCode = bought.tracking_code || '';
-      const trackerId = bought.tracker?.id;
-      const publicUrl = bought.tracker?.public_url || undefined;
-      const selectedRate = bought.selected_rate as any;
-
-      return {
-        shipmentId: bought.id,
-        trackingCode,
-        labelUrl,
-        trackerId,
-        publicUrl,
-        rateId: selectedRate?.id || rateId,
-        rateAmount: selectedRate ? parseFloat(selectedRate.rate) : 0,
-        rateCurrency: selectedRate?.currency || 'USD',
-        carrier: selectedRate?.carrier || '',
-        service: selectedRate?.service || '',
-      };
-    } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : String(err);
-      const subErrors = (err as any)?.errors
-        ?.map((e: any) => e.message || (typeof e === 'string' ? e : JSON.stringify(e)))
-        .filter(Boolean)
-        .join(', ');
-      const fullMessage = subErrors ? `${message}: ${subErrors}` : message;
-      logger.error(
-        'EASYPOST_BUY_SHIPMENT_ERROR',
-        'EasyPost buyShipment error',
-        err instanceof Error ? err : undefined,
-        { shipmentId, rateId, error: fullMessage, subErrors },
-      );
-      throw new Error(fullMessage);
+      const bought = await this.client.Shipment.buy(shipmentId, rateId, insuranceAmount ?? null);
+      return this.purchased(bought, rateId);
+    } catch (error) {
+      const status = (error as { statusCode?: number })?.statusCode;
+      if (status && [400, 401, 402, 403, 404, 422].includes(status))
+        throw new PurchaseRejected(
+          purchaseRejectionMessage(error as { statusCode: number; code?: string; message?: string }),
+        );
+      throw new Error('Purchase confirmation pending');
     }
   }
 

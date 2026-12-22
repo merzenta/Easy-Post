@@ -7,12 +7,14 @@ import {
 } from '../types/easypost.model';
 
 export interface IMerchantSettingsRepository {
+  getPersistedSettings(instanceId: string): Promise<MerchantSettings | null>;
   getSettings(instanceId: string): Promise<MerchantSettings | null>;
   saveSettings(instanceId: string, settings: Partial<MerchantSettings>): Promise<MerchantSettings>;
   hasConfiguredCredentials(instanceId: string): Promise<boolean>;
 }
 
 export interface IShipmentRepository {
+  startLabelPurchase(shipment: EasyPostShipment): Promise<void>;
   saveShipment(shipment: EasyPostShipment): Promise<EasyPostShipment>;
   getShipmentById(instanceId: string, shipmentId: string): Promise<EasyPostShipment | null>;
   getShipmentByEasyPostId(instanceId: string, easypostShipmentId: string): Promise<EasyPostShipment | null>;

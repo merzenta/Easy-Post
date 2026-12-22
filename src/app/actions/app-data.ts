@@ -6,51 +6,27 @@ import {
   ShippingMethodType,
   ShippingUnitOfMeasure,
 } from '@/app/types/app-data.model';
-import { parseAccessToken } from '@/app/actions/app-instance';
+import { dashboardIdentity } from '@/app/actions/app-instance';
 import { isTestingToken } from '@/app/utils/access-token';
 import { merchantSettingsRepo } from '@/app/repositories';
-import { createEasyPostClient } from '@/app/utils/easypost-client';
-import { createTenantLogger } from '@/app/utils/logger';
+import { requireVerifiedMerchant } from '../utils/merchant-auth';
+import { checkEasyPostConnection } from '../utils/onboarding-connection';
+import { settingsFields, toSettingsForm, type SettingsForm } from '../utils/settings-form';
+import {
+  isValidDraftPatch,
+  validateOnboardingOrigin,
+  validateOnboardingPreferences,
+} from '../utils/onboarding-validation';
 
-export type AppIdentifier = { instanceId?: string; accessToken?: string };
+export type AppIdentifier = { instanceId?: string; accessToken?: string; signedInstance?: string };
 
-export const resolveInstanceId = async (appIdentifier: AppIdentifier): Promise<string> => {
-  let instanceId = appIdentifier.instanceId;
-  if (!instanceId) {
-    if (!appIdentifier.accessToken) {
-      throw new Error('app-data:appIdentifier - instanceId or accessToken is required');
-    }
-    const appInstance = await parseAccessToken(appIdentifier.accessToken);
-    instanceId = appInstance.instance?.instanceId;
-  }
-  if (!instanceId) {
-    throw new Error('app-data: Failed to resolve instanceId from provided token');
-  }
-  return instanceId;
-};
-
-export const resolveInstanceWithBilling = async (
-  appIdentifier: AppIdentifier,
-): Promise<{ instanceId: string; billing?: any }> => {
-  let instanceId = appIdentifier.instanceId;
-  let billing: any = undefined;
-
-  if (appIdentifier.accessToken) {
-    try {
-      const appInstance = await parseAccessToken(appIdentifier.accessToken);
-      instanceId = instanceId || appInstance?.instance?.instanceId || appInstance?.instanceId;
-      billing = appInstance?.instance?.billing || appInstance?.billing;
-    } catch {
-      // Ignore token parsing error if fallback instanceId is available
-    }
-  }
-
-  if (!instanceId) {
-    throw new Error('app-data: Failed to resolve instanceId from provided token');
-  }
-
-  return { instanceId, billing };
-};
+export async function resolveInstanceId(input: AppIdentifier): Promise<string> {
+  const signed = input.signedInstance ? requireVerifiedMerchant(input.signedInstance).instanceId : undefined;
+  const tenant = input.accessToken ? await dashboardIdentity.parseAccessToken(input.accessToken) : signed;
+  if (!tenant || (signed && signed !== tenant) || (input.instanceId !== undefined && input.instanceId !== tenant))
+    throw new Error('UNAUTHENTICATED');
+  return tenant;
+}
 
 /**
  * Converts MerchantSettings into the legacy ShippingAppData structure
@@ -94,100 +70,77 @@ function settingsToShippingAppData(settings: MerchantSettings): ShippingAppData 
   };
 }
 
-/**
- * Fetches merchant configuration and converts to ShippingAppData.
- */
-export async function getShippingAppData(appIdentifier: AppIdentifier): Promise<ShippingAppData> {
-  try {
-    if (isTestingToken(appIdentifier?.accessToken)) {
-      return (await import('@/app/utils/mocks-server')).getTestingShippingAppData();
-    }
-    const instanceId = await resolveInstanceId(appIdentifier);
-    const settings = await merchantSettingsRepo.getSettings(instanceId);
-    if (!settings) {
-      throw new Error(`No settings found for instanceId: ${instanceId}`);
-    }
-    return settingsToShippingAppData(settings);
-  } catch (e) {
-    console.error('getShippingAppData::error - ', e);
-    return {
-      shippingMethods: [
-        {
-          code: 'easypost-standard',
-          title: 'Standard Shipping',
-          type: ShippingMethodType.STANDARD,
-          unitOfMeasure: ShippingUnitOfMeasure.NUM_OF_ITEMS,
-          costs: { first: 10, second: 2, thirdAndUp: 1 },
-        },
-      ],
-    };
-  }
-}
-
-/**
- * Updates legacy shipping app data.
- */
-export async function setShippingAppData(appData: ShippingAppData, appIdentifier: AppIdentifier): Promise<void> {
-  try {
-    if (isTestingToken(appIdentifier?.accessToken)) {
-      return;
-    }
-    const instanceId = await resolveInstanceId(appIdentifier);
-    const standardMethod = appData.shippingMethods.find((m) => m.type === ShippingMethodType.STANDARD);
-    const firstCost = standardMethod?.costs.first ?? 10.0;
-
-    await merchantSettingsRepo.saveSettings(instanceId, {
-      fallbackRate: firstCost,
-    });
-  } catch (e) {
-    console.error('setShippingAppData::error - ', e);
-    throw e;
-  }
-}
-
-/**
- * Get comprehensive EasyPost merchant settings.
- */
-export async function getMerchantSettingsAction(appIdentifier: AppIdentifier): Promise<MerchantSettings> {
-  const instanceId = await resolveInstanceId(appIdentifier);
+export async function getShippingAppData(instance: string): Promise<ShippingAppData> {
+  if (isTestingToken(instance)) return (await import('@/app/utils/mocks-server')).getTestingShippingAppData();
+  const { instanceId } = requireVerifiedMerchant(instance);
   const settings = await merchantSettingsRepo.getSettings(instanceId);
-  if (!settings) {
-    throw new Error(`Settings not found for tenant: ${instanceId}`);
+  if (!settings) throw new Error('Settings unavailable');
+  return settingsToShippingAppData(settings);
+}
+
+export async function setShippingAppData(appData: ShippingAppData, instance: string): Promise<void> {
+  if (isTestingToken(instance)) return;
+  const { instanceId } = requireVerifiedMerchant(instance);
+  const fallbackRate = appData.shippingMethods.find((m) => m.type === ShippingMethodType.STANDARD)?.costs.first;
+  if (typeof fallbackRate !== 'number' || !Number.isFinite(fallbackRate) || fallbackRate < 0)
+    throw new Error('Invalid fallback rate');
+  await merchantSettingsRepo.saveSettings(instanceId, { fallbackRate });
+}
+
+export async function getMerchantSettingsAction(instance: string) {
+  const { instanceId } = requireVerifiedMerchant(instance);
+  const settings = await merchantSettingsRepo.getSettings(instanceId);
+  if (!settings) throw new Error('Settings unavailable');
+  const form = toSettingsForm(settings);
+  if (!form.hasApiKey && form.merchantLocation.street1 === '388 Beale St' && form.merchantLocation.zip === '94105') {
+    form.merchantLocation = { street1: '', city: '', state: '', country: 'US', phone: '', zip: '' };
   }
-  return settings;
+  return form;
 }
 
-/**
- * Update comprehensive EasyPost merchant settings.
- */
-export async function saveMerchantSettingsAction(
-  settings: Partial<MerchantSettings>,
-  appIdentifier: AppIdentifier,
-): Promise<MerchantSettings> {
-  const instanceId = await resolveInstanceId(appIdentifier);
-  const logger = createTenantLogger(instanceId, undefined, undefined, 'actions/saveMerchantSettings');
-
-  logger.info('SAVING_SETTINGS', 'Updating EasyPost merchant configuration', {
-    environment: settings.environment,
-    labelFormat: settings.defaultLabelFormat,
-    enabledCarriers: settings.enabledCarriers,
-  });
-
-  return await merchantSettingsRepo.saveSettings(instanceId, settings);
+export async function saveMerchantSettingsAction(form: SettingsForm, replacement: string, instance: string) {
+  const { instanceId } = requireVerifiedMerchant(instance);
+  const fields = settingsFields(form);
+  const { environment, merchantLocation } = fields;
+  if (
+    typeof replacement !== 'string' ||
+    !isValidDraftPatch('connection', { environment }) ||
+    !isValidDraftPatch('origin', { merchantLocation }) ||
+    Object.keys(validateOnboardingOrigin(merchantLocation)).length ||
+    Object.keys(validateOnboardingPreferences(fields)).length
+  )
+    return { success: false as const, message: 'Check your shipping origin, carriers and amounts.' };
+  const key = replacement.trim();
+  if (key) {
+    if ((await checkEasyPostConnection(environment, key)) !== 'valid')
+      return {
+        success: false as const,
+        message: 'Could not verify the replacement key. Check the environment and try again.',
+      };
+  } else {
+    const current = await merchantSettingsRepo.getPersistedSettings(instanceId);
+    if (!current?.apiKey || current.environment !== environment)
+      return { success: false as const, message: 'Enter an API key for the selected environment.' };
+  }
+  const saved = await merchantSettingsRepo.saveSettings(
+    instanceId,
+    key
+      ? { ...fields, apiKey: key }
+      : {
+          ...fields,
+          environment: undefined,
+        },
+  );
+  return { success: true as const, settings: toSettingsForm(saved) };
 }
 
-/**
- * Validates EasyPost API Key.
- */
 export async function validateEasyPostCredentialsAction(
-  apiKey: string,
-  appIdentifier: AppIdentifier,
-): Promise<{ valid: boolean; user?: string; error?: string }> {
-  try {
-    const client = createEasyPostClient(apiKey);
-    return await client.validateApiKey();
-  } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : String(err);
-    return { valid: false, error: message };
-  }
+  replacement: string,
+  environment: MerchantSettings['environment'],
+  instance: string,
+) {
+  const { instanceId } = requireVerifiedMerchant(instance);
+  if (typeof replacement !== 'string' || !isValidDraftPatch('connection', { environment })) return false;
+  const key = replacement.trim() || (await merchantSettingsRepo.getPersistedSettings(instanceId))?.apiKey;
+  return !!key && (await checkEasyPostConnection(environment, key)) === 'valid';
 }

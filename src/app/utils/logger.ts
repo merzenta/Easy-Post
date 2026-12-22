@@ -84,7 +84,8 @@ const REDACTED_KEYS = new Set([
 ]);
 
 export function redactSensitiveData(obj: any, depth = 0): any {
-  if (depth > 10 || obj === null || obj === undefined) return obj;
+  if (depth > 10) return '[REDACTED]';
+  if (obj === null || obj === undefined) return obj;
   if (typeof obj !== 'object') return obj;
 
   if (Array.isArray(obj)) {
@@ -94,7 +95,12 @@ export function redactSensitiveData(obj: any, depth = 0): any {
   const result: Record<string, any> = {};
   for (const [key, value] of Object.entries(obj)) {
     const lowerKey = key.toLowerCase();
-    if (REDACTED_KEYS.has(lowerKey)) {
+    if (
+      REDACTED_KEYS.has(lowerKey) ||
+      /token|secret|authorization|credential|password|api.?key|^instance$|^code$|^state$|signedinstance|^error$|^stack$/i.test(
+        key,
+      )
+    ) {
       result[key] = '[REDACTED]';
     } else if (lowerKey === 'accountnumber' && typeof value === 'string') {
       result[key] = value.length > 4 ? `******${value.slice(-4)}` : '[REDACTED]';
@@ -330,7 +336,7 @@ export class AppLogger {
       action: entry.action,
       message: entry.message,
       durationMs: entry.durationMs,
-      error: entry.error,
+      error: entry.error ? { message: 'Operation failed', httpStatus: entry.error.httpStatus } : undefined,
       context: redactSensitiveData({ ...this.defaultContext, ...(entry.context || {}) }),
     };
 
@@ -453,15 +459,15 @@ export class AppLogger {
       instanceId,
       method: (entry.method || 'GET').toUpperCase(),
       path: entry.path,
-      url: entry.url,
-      query: entry.query ? redactSensitiveData(entry.query) : undefined,
-      headers: entry.headers ? redactSensitiveData(entry.headers) : undefined,
+      url: entry.url?.split(/[?#]/)[0],
+      query: undefined,
+      headers: undefined,
       ip: entry.ip,
       userAgent: entry.userAgent,
-      body: entry.body !== undefined ? redactSensitiveData(entry.body) : undefined,
+      body: undefined,
       statusCode: entry.statusCode,
       durationMs: entry.durationMs,
-      error: entry.error,
+      error: entry.error ? 'Request failed' : undefined,
       responseSize: entry.responseSize,
       responseSummary: entry.responseSummary ? redactSensitiveData(entry.responseSummary) : undefined,
       context: entry.context ? redactSensitiveData({ ...this.defaultContext, ...entry.context }) : undefined,

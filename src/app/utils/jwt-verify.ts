@@ -1,11 +1,31 @@
-import jwt, { Jwt, JwtPayload } from 'jsonwebtoken';
+export function wixTimestamp(value: unknown) {
+  const seconds = typeof value === 'string' && /^\d{1,12}$/.test(value) ? Number(value) : value;
+  return typeof seconds === 'number' && Number.isSafeInteger(seconds) && seconds > 0 ? seconds : NaN;
+}
 
-// Decode the JWT token without secret key verification.
-export const decodeJwt = <T = any>(token: string): T | null => {
-  const result = jwt.decode(token, { complete: true }) as Jwt;
-  const payload = result.payload as JwtPayload;
-  if (payload.exp! < Math.floor(Date.now() / 1000) && payload.iat! > Math.floor(Date.now() / 1000)) {
-    throw new Error('decodeJwt: The token is expired.');
-  }
-  return JSON.parse(payload.data);
-};
+// OAuth access tokens are opaque. Wix validates the token and its signature via token-info.
+export function verifiedInstallation(
+  info: {
+    active: boolean;
+    exp: number | string;
+    iat: number | string;
+    clientId?: string;
+    instanceId?: string;
+    subjectType: string;
+  },
+  appId: string,
+  now = Date.now() / 1000,
+) {
+  const exp = wixTimestamp(info.exp);
+  const iat = wixTimestamp(info.iat);
+  if (
+    !appId ||
+    info.active !== true ||
+    info.clientId !== appId ||
+    !info.instanceId ||
+    info.subjectType !== 'USER' ||
+    !(exp > now && iat <= now + 30 && exp > iat)
+  )
+    throw new Error('UNAUTHENTICATED');
+  return info.instanceId;
+}

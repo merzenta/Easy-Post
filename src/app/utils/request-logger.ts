@@ -33,7 +33,6 @@ export function parseAndDecodeRequestBody(text: string, maxBodyLength = 50000): 
 
       return {
         body: parsedJwt,
-        instanceId,
       };
     } catch {
       // Continue to next parsing strategy
@@ -62,7 +61,6 @@ export function parseAndDecodeRequestBody(text: string, maxBodyLength = 50000): 
 
     return {
       body: parsed,
-      instanceId,
     };
   } catch {
     // 3. Fallback to raw text truncated to maxBodyLength
@@ -74,8 +72,7 @@ export function parseAndDecodeRequestBody(text: string, maxBodyLength = 50000): 
 
 /**
  * Universal higher-order wrapper for Next.js App Router Route Handlers.
- * Intercepts incoming requests, extracts payload, query params, headers,
- * measures processing duration, and persists audit logs to `logs/requests.log`.
+ * Logs only path, method, status, correlation and duration. Never capture headers, query or request body.
  */
 export function withRequestLogging<T extends (request?: any, context?: any) => Promise<Response | NextResponse>>(
   handler: T,
@@ -95,66 +92,8 @@ export function withRequestLogging<T extends (request?: any, context?: any) => P
 
     const method = (request?.method || 'GET').toUpperCase();
     const path = urlObj.pathname;
-    const url = rawUrl;
-
-    // Extract query parameters
-    const query: Record<string, string> = {};
-    urlObj.searchParams.forEach((val, key) => {
-      query[key] = val;
-    });
-
-    // Extract headers
-    const headers: Record<string, string> = {};
-    if (request?.headers) {
-      try {
-        request.headers.forEach((val, key) => {
-          headers[key.toLowerCase()] = val;
-        });
-      } catch {
-        // Handle plain objects or unconventional headers mocks
-        if (typeof (request.headers as any).entries === 'function') {
-          for (const [key, val] of (request.headers as any).entries()) {
-            headers[key.toLowerCase()] = String(val);
-          }
-        }
-      }
-    }
-
-    const ip =
-      headers['x-forwarded-for']?.split(',')[0]?.trim() ||
-      headers['x-real-ip'] ||
-      headers['cf-connecting-ip'] ||
-      undefined;
-
-    const userAgent = headers['user-agent'] || undefined;
-    const correlationId =
-      headers['x-correlation-id'] ||
-      headers['x-request-id'] ||
-      `req-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
-
-    let instanceId: string | undefined = query['instanceId'] || headers['x-wix-instance-id'];
-
-    // Safely parse request body without consuming stream
-    let body: any = undefined;
-    const shouldReadBody = options.logBody !== false && !['GET', 'HEAD', 'OPTIONS'].includes(method);
-
-    if (shouldReadBody && request && typeof request.clone === 'function') {
-      try {
-        const cloned = request.clone();
-        const text = await cloned.text();
-        if (text) {
-          (request as any).__rawBody = text;
-          const parsed = parseAndDecodeRequestBody(text, options.maxBodyLength || 50000);
-          body = parsed.body;
-          if (!instanceId && parsed.instanceId) {
-            instanceId = parsed.instanceId;
-          }
-        }
-      } catch {
-        // Clone or body reading failure falls back gracefully
-      }
-    }
-
+    const url = path;
+    const correlationId = crypto.randomUUID();
     let response: Response;
     try {
       response = await handler(request, context);
@@ -165,15 +104,9 @@ export function withRequestLogging<T extends (request?: any, context?: any) => P
       if (isRedirect) {
         logger.logRequest({
           correlationId,
-          instanceId,
           method,
           path,
           url,
-          query: Object.keys(query).length > 0 ? query : undefined,
-          headers: Object.keys(headers).length > 0 ? headers : undefined,
-          ip,
-          userAgent,
-          body,
           statusCode: 307,
           durationMs,
           context: options.moduleName ? { module: options.moduleName, redirect: true } : undefined,
@@ -181,19 +114,13 @@ export function withRequestLogging<T extends (request?: any, context?: any) => P
         throw err;
       }
 
-      const errorMsg = err?.message || String(err);
+      const errorMsg = 'Request failed';
 
       logger.logRequest({
         correlationId,
-        instanceId,
         method,
         path,
         url,
-        query: Object.keys(query).length > 0 ? query : undefined,
-        headers: Object.keys(headers).length > 0 ? headers : undefined,
-        ip,
-        userAgent,
-        body,
         statusCode: err?.status || err?.statusCode || 500,
         durationMs,
         error: errorMsg,
@@ -208,15 +135,9 @@ export function withRequestLogging<T extends (request?: any, context?: any) => P
 
     logger.logRequest({
       correlationId,
-      instanceId,
       method,
       path,
       url,
-      query: Object.keys(query).length > 0 ? query : undefined,
-      headers: Object.keys(headers).length > 0 ? headers : undefined,
-      ip,
-      userAgent,
-      body,
       statusCode,
       durationMs,
       context: options.moduleName ? { module: options.moduleName } : undefined,
@@ -249,14 +170,13 @@ export function logActionRequest(
   const correlationId = `act-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
   logger.logRequest({
     correlationId,
-    instanceId,
     method: 'ACTION',
     path: `/actions/${actionName}`,
     url: `action://${actionName}`,
-    body: params,
+    body: undefined,
     statusCode: error ? error?.status || 500 : 200,
     durationMs: durationMs || 0,
-    error: error ? error.message || String(error) : undefined,
+    error: error ? 'Action failed' : undefined,
     responseSummary: result ? { success: true } : undefined,
   });
 }

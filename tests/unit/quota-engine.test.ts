@@ -1,113 +1,152 @@
-import test from 'node:test';
-import assert from 'node:assert';
-import { checkQuotaAvailable, assertQuotaAvailable, QuotaExceededError } from '../../src/app/utils/quota-engine';
-import { subscriptionRepo } from '../../src/app/repositories/subscription-repo';
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import type { PrismaClient } from '@prisma/client';
+import type { EasyPostShipment } from '../../src/app/types/easypost.model';
+import { reserveLabel, settleLabel } from '../../src/app/repositories/label-accounting';
+import { usageStats } from '../../src/app/utils/billing-policy';
+import { assertQuotaAvailable, QuotaExceededError, trustedMode } from '../../src/app/utils/quota-engine';
+import { plans } from '../../src/app/types/subscription.model';
 
-test('Quota Engine & Label Enforcement Unit Tests', async (t) => {
-  const testInstanceId = `test-tenant-${Date.now()}`;
-
-  await t.test('initializes new tenant on FREE tier with 5 labels allowance', async () => {
-    const summary = await subscriptionRepo.getSubscriptionSummary(testInstanceId);
-    assert.strictEqual(summary.subscription.planType, 'FREE');
-    assert.strictEqual(summary.subscription.monthlyQuota, 5);
-    assert.strictEqual(summary.currentUsage.labelsGenerated, 0);
-    assert.strictEqual(summary.remainingLabels, 5);
-    assert.strictEqual(summary.usagePercentage, 0);
-    assert.strictEqual(summary.isExhausted, false);
-  });
-
-  await t.test('assertQuotaAvailable allows label purchase when under quota', async () => {
-    const result = await assertQuotaAvailable(testInstanceId);
-    assert.strictEqual(result.allowed, true);
-    assert.strictEqual(result.planType, 'FREE');
-    assert.strictEqual(result.monthlyQuota, 5);
-    assert.strictEqual(result.remainingLabels, 5);
-  });
-
-  await t.test('atomically increments quota count upon label purchase', async () => {
-    // Record 4 label purchases
-    for (let i = 1; i <= 4; i++) {
-      const res = await subscriptionRepo.recordLabelPurchaseUsage({
-        instanceId: testInstanceId,
-        shipmentId: `shp-test-${i}`,
-        trackingCode: `9400${i}`,
-        carrier: 'USPS',
-        service: 'GroundAdvantage',
-        rateAmount: 7.95,
-      });
-      assert.strictEqual(res.newCount, i);
-      assert.strictEqual(res.remaining, 5 - i);
+test('production limits, test exemption, downgrade overage and unlimited', () => {
+  for (const plan of plans) {
+    const n = plan.monthlyLabelQuota;
+    const full = usageStats(n, n === -1 ? 999 : n, 0);
+    assertQuotaAvailable(plan.id, true, 'TEST');
+    if (n === -1) assert.equal(full.remainingLabels, -1);
+    else {
+      assertQuotaAvailable(plan.id, usageStats(n, n - 1, 0).isExhausted, 'PRODUCTION');
+      assert.throws(() => assertQuotaAvailable(plan.id, full.isExhausted, 'PRODUCTION'), QuotaExceededError);
     }
+  }
+  assert.equal(usageStats(50, 70, 0).remainingLabels, 0);
+  assert.equal(trustedMode('TEST', 'EZTK_fixture', 'test'), 'TEST');
+  assert.equal(trustedMode('PRODUCTION', 'EZAK_fixture', 'production'), 'PRODUCTION');
+  assert.throws(() => trustedMode('TEST', 'EZTK_fixture', 'production'));
+  assert.throws(() => trustedMode('TEST', 'EZAK_fixture', 'test'));
+});
 
-    const check = await checkQuotaAvailable(testInstanceId);
-    assert.strictEqual(check.allowed, true);
-    assert.strictEqual(check.labelsGenerated, 4);
-    assert.strictEqual(check.remainingLabels, 1);
-  });
-
-  await t.test('throws QuotaExceededError when monthly quota is reached (5/5)', async () => {
-    // Purchase 5th label to exhaust quota
-    const res5 = await subscriptionRepo.recordLabelPurchaseUsage({
-      instanceId: testInstanceId,
-      shipmentId: 'shp-test-5',
-      trackingCode: '94005',
-      carrier: 'USPS',
-      service: 'GroundAdvantage',
-      rateAmount: 7.95,
-    });
-    assert.strictEqual(res5.newCount, 5);
-    assert.strictEqual(res5.remaining, 0);
-
-    const check = await checkQuotaAvailable(testInstanceId);
-    assert.strictEqual(check.allowed, false);
-    assert.strictEqual(check.remainingLabels, 0);
-
-    // assertQuotaAvailable must throw QuotaExceededError
-    await assert.rejects(
-      async () => {
-        await assertQuotaAvailable(testInstanceId);
+function mockStorage(legacyCount = 0, initialUsage = 4) {
+  const row = { instanceId: 'site', id: 'sub', createdAt: new Date(Date.now() - 10000), planType: 'FREE' };
+  let state: any = { usage: { labelsGenerated: initialUsage, testLabels: 0, reserved: 0 }, holds: {}, log: [] };
+  let tail = Promise.resolve();
+  const tx: any = {
+    $queryRaw: async () => [],
+    merchantSubscription: { findUnique: () => row, findUniqueOrThrow: () => row },
+    monthlyUsage: {
+      findUnique: () => state.usage,
+      upsert: ({ update }: any) => {
+        state.usage.reserved += update.reserved.increment;
       },
-      (err: any) => {
-        assert.ok(err instanceof QuotaExceededError);
-        assert.strictEqual(err.code, 'MONTHLY_LABEL_QUOTA_EXCEEDED');
-        assert.strictEqual(err.details.monthlyQuota, 5);
-        assert.strictEqual(err.details.labelsGenerated, 5);
-        assert.strictEqual(err.details.remainingLabels, 0);
-        return true;
+      update: ({ data }: any) => {
+        const u = state.usage;
+        u.reserved -= data.reserved.decrement;
+        u.labelsGenerated += data.labelsGenerated.increment;
+        u.testLabels += data.testLabels.increment;
+        return u;
       },
+    },
+    usageReservation: {
+      findUnique: ({ where }: any) => state.holds[where.instanceId_purchaseKey.purchaseKey],
+      upsert: ({ create }: any) => (state.holds[create.purchaseKey] = { ...create, id: create.purchaseKey }),
+      findUniqueOrThrow: ({ where }: any) => state.holds[where.id],
+      update: ({ where, data }: any) => Object.assign(state.holds[where.id], data),
+    },
+    shipment: { updateMany: () => ({ count: 1 }), update: () => ({}) },
+    subscriptionUsageLog: {
+      groupBy: ({ where }: any) => {
+        assert.equal(where.instanceId, 'site');
+        assert.equal(where.purchaseKey, null);
+        assert.ok(where.createdAt.gte instanceof Date);
+        assert.ok(where.createdAt.lt instanceof Date);
+        return Array.from({ length: legacyCount }, (_, index) => ({ shipmentId: 'legacy-' + index }));
+      },
+      create: ({ data }: any) => {
+        if (tx.fail) throw new Error('DB failure');
+        state.log.push(data);
+      },
+    },
+  };
+  // Model a transaction with a serialized tenant lock and rollback. No Prisma client is constructed.
+  const db = {
+    $transaction: (run: any) => {
+      const result = tail.then(async () => {
+        const before = structuredClone(state);
+        try {
+          return await run(tx);
+        } catch (e) {
+          state = before;
+          throw e;
+        }
+      });
+      tail = result.then(
+        () => undefined,
+        () => undefined,
+      );
+      return result;
+    },
+  } as unknown as PrismaClient;
+  const reserve = (id: string, test = false) =>
+    reserveLabel(
+      { id, instance_id: 'site', easypost_shipment_id: id } as EasyPostShipment,
+      test ? 'TEST' : 'PRODUCTION',
+      false,
+      db,
     );
-  });
-
-  await t.test('upgrades tenant to STARTER plan and unlocks 50 labels quota', async () => {
-    await subscriptionRepo.updateSubscriptionPlan(testInstanceId, 'STARTER', 'pkg_starter_50_labels');
-
-    const check = await checkQuotaAvailable(testInstanceId);
-    assert.strictEqual(check.allowed, true);
-    assert.strictEqual(check.planType, 'STARTER');
-    assert.strictEqual(check.monthlyQuota, 50);
-    assert.strictEqual(check.labelsGenerated, 5);
-    assert.strictEqual(check.remainingLabels, 45); // 50 - 5 = 45 remaining
-    assert.strictEqual(
-      check.upgradeUrl,
-      `https://www.wix.com/apps/upgrade/4bf163d4-50ce-46f8-8e30-9ac3766e312f?appInstanceId=${testInstanceId}`,
+  const confirm = (id: string, test = false) =>
+    settleLabel(
+      'site',
+      id,
+      {
+        shipmentId: id,
+        mode: test ? 'test' : 'production',
+        labelUrl: 'synthetic',
+        carrier: 'carrier',
+        service: 'service',
+        trackingCode: 'fixture',
+        rateId: 'rate',
+        rateAmount: 5,
+        rateCurrency: 'USD',
+      },
+      db,
     );
+  return { reserve, confirm, release: (id: string) => settleLabel('site', id, null, db), read: () => state, tx };
+}
+test('last slot, ambiguous purchase, failed settlement rollback, recovery and idempotent confirmation', async () => {
+  const m = mockStorage();
+  const r = await Promise.allSettled([m.reserve('a'), m.reserve('b')]);
+  assert.deepEqual(
+    r.map((x) => x.status),
+    ['fulfilled', 'rejected'],
+  );
+  assert.equal(m.read().usage.reserved, 1);
+  m.tx.fail = true;
+  await assert.rejects(m.confirm('a'));
+  assert.equal(m.read().usage.reserved, 1);
+  m.tx.fail = false;
+  await m.confirm('a');
+  await m.confirm('a');
+  assert.equal(m.read().usage.labelsGenerated, 5);
+  assert.equal(m.read().log.length, 1);
+  assert.equal(m.read().log[0].cycleKey, m.read().holds.a.cycleKey);
+});
+test('definite failure releases allowance and test label stays separate', async () => {
+  const m = mockStorage();
+  await m.reserve('x');
+  await m.release('x');
+  await m.reserve('test', true);
+  await m.confirm('test', true);
+  assert.deepEqual(m.read().usage, { labelsGenerated: 4, testLabels: 1, reserved: 0 });
+  await assert.rejects(m.reserve('test', true));
+});
 
-    // assertQuotaAvailable passes now
-    const allowedResult = await assertQuotaAvailable(testInstanceId);
-    assert.strictEqual(allowedResult.allowed, true);
-  });
-
-  await t.test('UNLIMITED tier has zero quota restrictions', async () => {
-    await subscriptionRepo.updateSubscriptionPlan(testInstanceId, 'UNLIMITED', 'pkg_unlimited_labels');
-
-    const check = await checkQuotaAvailable(testInstanceId);
-    assert.strictEqual(check.allowed, true);
-    assert.strictEqual(check.planType, 'UNLIMITED');
-    assert.strictEqual(check.monthlyQuota, -1);
-    assert.strictEqual(check.remainingLabels, -1);
-
-    const allowedResult = await assertQuotaAvailable(testInstanceId);
-    assert.strictEqual(allowedResult.allowed, true);
-    assert.strictEqual(allowedResult.remainingLabels, -1);
-  });
+test('legacy label usage carries forward without blocking purchases below allowance', async () => {
+  const m = mockStorage(3, 0);
+  await m.reserve('new-1');
+  await m.confirm('new-1');
+  await m.reserve('new-2');
+  await m.confirm('new-2');
+  await assert.rejects(m.reserve('sixth'), QuotaExceededError);
+  await m.reserve('test-at-limit', true);
+  await m.confirm('test-at-limit', true);
+  assert.deepEqual(m.read().usage, { labelsGenerated: 2, testLabels: 1, reserved: 0 });
 });

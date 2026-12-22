@@ -1,8 +1,7 @@
 'use server';
 
 import { merchantSettingsRepo, shipmentRepo } from '@/app/repositories';
-import { createEasyPostClient } from '@/app/utils/easypost-client';
-import { wixAppClient } from '@/app/utils/wix-sdk.app';
+import { createEasyPostClient, type CarrierRateIssue } from '@/app/utils/easypost-client';
 import { createSdk } from '@/app/utils/wix-sdk';
 import { isTestingToken } from '@/app/utils/access-token';
 import {
@@ -16,6 +15,7 @@ import {
 import { AppIdentifier, resolveInstanceId } from '@/app/actions/app-data';
 import { createTenantLogger } from '@/app/utils/logger';
 import { normalizeStateCode } from '@/app/utils/address-helper';
+import { signShipmentQuote } from '@/app/utils/shipment-quote';
 import { matchRateWithCheckoutChoice, OrderShippingChoice } from '@/app/utils/rate-matcher';
 
 export interface CreateShipmentParams {
@@ -41,15 +41,25 @@ export interface FulfillmentSyncParams {
 export async function createShipmentForOrderAction(
   params: CreateShipmentParams,
   appIdentifier: AppIdentifier,
-): Promise<EasyPostShipment & { success?: boolean; isCredentialsError?: boolean; error?: string }> {
+): Promise<
+  EasyPostShipment & {
+    quoteToken: string;
+    rateIssues: CarrierRateIssue[];
+    success?: boolean;
+    isCredentialsError?: boolean;
+    error?: string;
+  }
+> {
   let instanceId = 'unknown';
   try {
     instanceId = await resolveInstanceId(appIdentifier);
   } catch (err: any) {
+    const authCode = err instanceof Error && err.message === 'UNAUTHENTICATED' ? err.message : 'AUTH_RESOLUTION_FAILED';
     return {
       success: false,
       error: 'Authentication failed. Please refresh the page and try again.',
       isCredentialsError: false,
+      code: authCode,
     } as any;
   }
 
@@ -111,13 +121,12 @@ export async function createShipmentForOrderAction(
 
   let epResult;
   try {
+    // Omit carrier_accounts so fulfillment can compare every active EasyPost account.
     epResult = await client.getRates({
       fromAddress,
       toAddress,
       parcel: params.parcel,
       customsInfo: isInternational ? params.customsInfo : undefined,
-      carrierAccounts:
-        settings?.carrierAccounts && settings.carrierAccounts.length > 0 ? settings.carrierAccounts : undefined,
       reference: `WIX-${params.orderNumber || params.orderId}`,
     });
   } catch (epErr: any) {
@@ -181,10 +190,8 @@ export async function createShipmentForOrderAction(
     updated_at: new Date().toISOString(),
   };
 
-  const saved = await shipmentRepo.saveShipment(newShipment);
-  logger.info('SHIPMENT_CREATED', 'Saved EasyPost shipment with carrier rates', {
-    shipmentId: saved.id,
-    easypostShipmentId: saved.easypost_shipment_id,
+  logger.info('SHIPMENT_QUOTED', 'Retrieved EasyPost carrier rates', {
+    easypostShipmentId: epResult.shipmentId,
     ratesCount: epResult.rates.length,
     selectedCarrier: selectedRate?.carrier,
     selectedService: selectedRate?.service,
@@ -193,7 +200,9 @@ export async function createShipmentForOrderAction(
   });
 
   return {
-    ...saved,
+    ...newShipment,
+    rateIssues: epResult.rateIssues ?? [],
+    quoteToken: signShipmentQuote(newShipment, rawKey),
     success: true,
     isCredentialsError: false,
   };
@@ -245,6 +254,7 @@ export async function syncOrderFulfillmentAction(
       throw new Error(`Shipment ${params.shipmentId} not found`);
     }
 
+    if (shipment.wix_order_id !== params.orderId) throw new Error('Order mismatch');
     if (!shipment.tracking_code) {
       throw new Error(`Cannot fulfill order ${params.orderId}: Shipment has no tracking code.`);
     }
@@ -257,19 +267,8 @@ export async function syncOrderFulfillmentAction(
 
     const accessToken = 'accessToken' in appIdentifier ? appIdentifier.accessToken : undefined;
 
-    // In unit testing environments without a live Wix token, simulate fulfillment success
-    const isTest =
-      isTestingToken(accessToken) ||
-      !accessToken ||
-      process.env.NODE_ENV === 'test' ||
-      Boolean(process.env.npm_lifecycle_event?.includes('test'));
-
-    if (isTest && (!accessToken || isTestingToken(accessToken))) {
-      logger.info('TEST_FULFILLMENT_SIMULATED', 'Simulated fulfillment for testing environment');
-      return { success: true, fulfillmentId: 'mock-fulfillment-id-test' };
-    }
-
-    const client = accessToken ? createSdk(accessToken) : wixAppClient;
+    if (!accessToken || isTestingToken(accessToken)) throw new Error('Wix authorization required');
+    const client = createSdk(accessToken);
 
     // Resolve line items for the fulfillment by querying live order from Wix
     let fulfillmentLineItems: Array<{ _id: string; quantity?: number }> = [];
@@ -328,7 +327,7 @@ export async function syncOrderFulfillmentAction(
 
     return { success: true, fulfillmentId };
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : String(err);
+    const message = 'Wix fulfillment could not be confirmed. Check the order before retrying.';
     logger.error('WIX_FULFILLMENT_FAILED', 'Failed to fulfill Wix order', err, {
       orderId: params.orderId,
     });

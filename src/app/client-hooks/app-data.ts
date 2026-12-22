@@ -1,31 +1,33 @@
 'use client';
 
-import { useAccessToken } from '@/app/client-hooks/access-token';
+import { useSearchParams } from 'next/navigation';
+import { isTestingToken } from '../utils/access-token';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { getShippingAppData, setShippingAppData } from '@/app/actions/app-data';
 import { ShippingAppData } from '@/app/types/app-data.model';
 
+function useSettingsInstance() {
+  const params = useSearchParams();
+  const token = params.get('accessToken');
+  return params.get('instance') ?? (token && isTestingToken(token) ? token : '');
+}
+
 const queryKey = ['shipping-app-data'];
 
 export const useShippingAppData = () => {
-  const accessTokenPromise = useAccessToken();
+  const instance = useSettingsInstance();
   return useQuery<ShippingAppData>({
     queryKey,
-    queryFn: async () => {
-      const accessToken = (await accessTokenPromise)!;
-      return getShippingAppData({ accessToken });
-    },
+    queryFn: () => getShippingAppData(instance),
+    retry: false,
   });
 };
 
 export const useSetShippingAppData = () => {
-  const accessTokenPromise = useAccessToken();
+  const instance = useSettingsInstance();
   const queryClient = useQueryClient();
   const { mutateAsync } = useMutation({
-    mutationFn: async (newData: ShippingAppData) => {
-      const accessToken = (await accessTokenPromise)!;
-      return setShippingAppData(newData, { accessToken });
-    },
+    mutationFn: (newData: ShippingAppData) => setShippingAppData(newData, instance),
     onSuccess: (data) => {
       void queryClient.invalidateQueries({ queryKey });
     },

@@ -1,50 +1,38 @@
 'use client';
 
-import { useAccessToken } from '@/app/client-hooks/access-token';
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { useSearchParams } from 'next/navigation';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   getMerchantSettingsAction,
   saveMerchantSettingsAction,
   validateEasyPostCredentialsAction,
 } from '@/app/actions/app-data';
-import { MerchantSettings } from '@/app/types/app-data.model';
+import type { SettingsForm } from '../utils/settings-form';
 
 const queryKey = ['merchant-settings'];
 
-export const useMerchantSettings = () => {
-  const accessTokenPromise = useAccessToken();
-  return useQuery<MerchantSettings>({
-    queryKey,
-    queryFn: async () => {
-      const accessToken = (await accessTokenPromise)!;
-      return getMerchantSettingsAction({ accessToken });
-    },
-  });
-};
+export function useMerchantSettings() {
+  const instance = useSearchParams().get('instance') ?? '';
+  return useQuery({ queryKey, queryFn: () => getMerchantSettingsAction(instance), retry: false });
+}
 
-export const useSaveMerchantSettings = () => {
-  const accessTokenPromise = useAccessToken();
-  const queryClient = useQueryClient();
-  const { mutateAsync } = useMutation({
-    mutationFn: async (settings: Partial<MerchantSettings>) => {
-      const accessToken = (await accessTokenPromise)!;
-      return saveMerchantSettingsAction(settings, { accessToken });
-    },
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey });
-      void queryClient.invalidateQueries({ queryKey: ['shipping-app-data'] });
-    },
-  });
-  return mutateAsync;
-};
+export function useSaveMerchantSettings() {
+  const instance = useSearchParams().get('instance') ?? '';
+  const client = useQueryClient();
+  return async (settings: SettingsForm, replacement: string) => {
+    const result = await saveMerchantSettingsAction(settings, replacement, instance);
+    if (result.success) {
+      client.setQueryData(queryKey, result.settings);
+      await Promise.all(
+        ['shipping-app-data', 'onboarding-progress'].map((name) => client.invalidateQueries({ queryKey: [name] })),
+      );
+    }
+    return result;
+  };
+}
 
-export const useValidateEasyPostKey = () => {
-  const accessTokenPromise = useAccessToken();
-  const { mutateAsync } = useMutation({
-    mutationFn: async (apiKey: string) => {
-      const accessToken = (await accessTokenPromise)!;
-      return validateEasyPostCredentialsAction(apiKey, { accessToken });
-    },
-  });
-  return mutateAsync;
-};
+export function useValidateEasyPostKey() {
+  const instance = useSearchParams().get('instance') ?? '';
+  return (key: string, environment: SettingsForm['environment']) =>
+    validateEasyPostCredentialsAction(key, environment, instance);
+}

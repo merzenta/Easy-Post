@@ -1,62 +1,65 @@
 'use client';
+import { useSearchParams } from 'next/navigation';
+import { useQuery } from '@tanstack/react-query';
+import { useState, useEffect } from 'react';
+import { resolveInstanceId } from '../actions/app-data';
+import { useSDK } from '../utils/wix-sdk.client-only';
+import { getSubscriptionSummaryAction } from '../actions/subscription.action';
+import { checkoutPending, openWixUpgradeCheckout } from '../utils/wix-checkout';
 
-import { useAccessToken } from '@/app/client-hooks/access-token';
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import {
-  getSubscriptionSummaryAction,
-  checkQuotaAction,
-  updateSubscriptionTierAction,
-} from '@/app/actions/subscription.action';
-import { PlanTierType } from '@/app/types/subscription.model';
-
-export const SUBSCRIPTION_QUERY_KEY = ['subscription-summary'];
-
-/**
- * React Query hook to fetch the current merchant's subscription tier, usage progress, and quota status.
- */
-export const useSubscriptionSummary = () => {
-  const accessTokenPromise = useAccessToken();
-  return useQuery({
-    queryKey: SUBSCRIPTION_QUERY_KEY,
-    queryFn: async () => {
-      const accessToken = (await accessTokenPromise)!;
-      return getSubscriptionSummaryAction({ accessToken });
-    },
-    staleTime: 1000 * 30, // 30 seconds
+export const subscriptionKey = (instanceId: string) => ['subscription-summary', instanceId] as const;
+export function useSubscriptionSummary() {
+  const params = useSearchParams();
+  const signedInstance = params.get('instance') || '';
+  const { dashboard } = useSDK();
+  const [waiting, setWaiting] = useState<string | null>(null);
+  async function auth() {
+    return signedInstance ? { signedInstance } : { accessToken: (await dashboard.getAccessToken?.()) ?? undefined };
+  }
+  // AppProviders is remounted when the iframe changes. Keep raw credentials out of cache keys.
+  const identity = useQuery({
+    queryKey: ['billing-identity'],
+    queryFn: async () => resolveInstanceId(await auth()),
+    retry: 1,
+    staleTime: 60000,
   });
-};
-
-/**
- * React Query hook to check if the current merchant has remaining quota.
- */
-export const useCheckQuota = () => {
-  const accessTokenPromise = useAccessToken();
-  return useQuery({
-    queryKey: ['quota-check'],
-    queryFn: async () => {
-      const accessToken = (await accessTokenPromise)!;
-      return checkQuotaAction({ accessToken });
-    },
+  const query = useQuery({
+    queryKey: subscriptionKey(identity.data ?? 'pending'),
+    enabled: !!identity.data && !identity.isError,
+    queryFn: async () => getSubscriptionSummaryAction({ ...(await auth()), instanceId: identity.data }),
+    staleTime: 5000,
+    refetchOnWindowFocus: 'always',
+    retry: 1,
+    refetchInterval: (q) => (waiting || q.state.data?.syncPending ? 5000 : 30000),
   });
-};
-
-/**
- * Mutation hook to update or upgrade the merchant's subscription tier.
- */
-export const useUpdateSubscriptionTier = () => {
-  const accessTokenPromise = useAccessToken();
-  const queryClient = useQueryClient();
-
-  const { mutateAsync } = useMutation({
-    mutationFn: async ({ planType, wixPackageId }: { planType: PlanTierType; wixPackageId?: string }) => {
-      const accessToken = (await accessTokenPromise)!;
-      return updateSubscriptionTierAction(planType, { accessToken }, wixPackageId);
+  const tier = query.data?.subscription.planType;
+  useEffect(() => {
+    if (!waiting) return;
+    if (!checkoutPending(waiting, tier)) {
+      setWaiting(null);
+      return;
+    }
+    const timer = setTimeout(() => setWaiting(null), 120000);
+    return () => clearTimeout(timer);
+  }, [tier, waiting]);
+  const reset = query.data?.cycleResetDate;
+  const refetch = query.refetch;
+  useEffect(() => {
+    if (!reset) return;
+    const delay = +new Date(reset) - Date.now();
+    if (delay < 0 || delay > 86400000) return;
+    const timer = setTimeout(() => void refetch(), delay + 100);
+    return () => clearTimeout(timer);
+  }, [reset, refetch]);
+  return {
+    ...query,
+    isLoading: identity.isLoading || query.isLoading,
+    isError: identity.isError || query.isError,
+    refetch: identity.isError ? identity.refetch : query.refetch,
+    waiting: !!waiting,
+    checkout: () => {
+      const current = query.data?.subscription;
+      if (current && openWixUpgradeCheckout(current.instanceId)) setWaiting(current.planType);
     },
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: SUBSCRIPTION_QUERY_KEY });
-      void queryClient.invalidateQueries({ queryKey: ['quota-check'] });
-    },
-  });
-
-  return mutateAsync;
-};
+  };
+}

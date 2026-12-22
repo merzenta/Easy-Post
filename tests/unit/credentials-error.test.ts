@@ -1,8 +1,10 @@
 import test from 'node:test';
+import { dashboardIdentity } from '../../src/app/actions/app-instance';
 import assert from 'node:assert';
 import { createShipmentForOrderAction } from '../../src/app/actions/easypost-shipments';
 
 test('EasyPost Credentials Validation & Error Handling Tests', async (t) => {
+  t.mock.method(dashboardIdentity, 'parseAccessToken', async () => 'test-unconfigured-' + Date.now());
   await t.test('createShipmentForOrderAction returns isCredentialsError: true when key is unconfigured', async () => {
     const result = await createShipmentForOrderAction(
       {
@@ -23,7 +25,7 @@ test('EasyPost Credentials Validation & Error Handling Tests', async (t) => {
         },
         items: [],
       },
-      { instanceId: `test-unconfigured-${Date.now()}` },
+      { accessToken: 'test-token' },
     );
 
     assert.strictEqual(result.success, false);
