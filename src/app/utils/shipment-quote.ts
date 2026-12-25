@@ -6,7 +6,9 @@ import type { EasyPostShipment } from '../types/easypost.model';
 function quoteKey(apiKey: string) {
   const secret = process.env.WIX_APP_SECRET || process.env.APP_ENCRYPTION_KEY;
   if (!secret) throw new Error('Shipment quote signing is not configured.');
-  return createHmac('sha256', secret).update('shipment-quote:' + apiKey.trim()).digest();
+  return createHmac('sha256', secret)
+    .update('shipment-quote:' + apiKey.trim())
+    .digest();
 }
 
 export function signShipmentQuote(shipment: EasyPostShipment, apiKey: string) {

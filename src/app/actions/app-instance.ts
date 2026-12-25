@@ -18,14 +18,19 @@ export async function parseAccessToken(accessToken: string) {
     try {
       return verifiedInstallation(info, appId);
     } catch {
-      logger.error('WIX_IDENTITY_CLAIMS_REJECTED', 'Wix token-info claims did not pass installation checks', undefined, {
-        active: info.active === true,
-        clientIdMatches: info.clientId === appId,
-        hasInstanceId: typeof info.instanceId === 'string' && Boolean(info.instanceId),
-        subjectType: info.subjectType,
-        hasValidExpiry: wixTimestamp(info.exp) > Date.now() / 1000,
-        hasValidIssuedAt: wixTimestamp(info.iat) <= Date.now() / 1000 + 30,
-      });
+      logger.error(
+        'WIX_IDENTITY_CLAIMS_REJECTED',
+        'Wix token-info claims did not pass installation checks',
+        undefined,
+        {
+          active: info.active === true,
+          clientIdMatches: info.clientId === appId,
+          hasInstanceId: typeof info.instanceId === 'string' && Boolean(info.instanceId),
+          subjectType: info.subjectType,
+          hasValidExpiry: wixTimestamp(info.exp) > Date.now() / 1000,
+          hasValidIssuedAt: wixTimestamp(info.iat) <= Date.now() / 1000 + 30,
+        },
+      );
       throw new Error('UNAUTHENTICATED');
     }
   } catch (err) {

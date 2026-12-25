@@ -30,7 +30,8 @@ export const useBuyLabel = () => {
         const messages = {
           UNAUTHENTICATED: 'Your Wix session could not be verified. Reopen EasyPost from your Wix dashboard.',
           MONTHLY_LABEL_QUOTA_EXCEEDED: 'Your production label allowance has been reached for this period.',
-          DECLINED: 'EasyPost rejected the label purchase. Check the shipping details and carrier account, then recalculate rates.',
+          DECLINED:
+            'EasyPost rejected the label purchase. Check the shipping details and carrier account, then recalculate rates.',
           CHECK_SHIPMENT: 'Check Shipments and billing status before retrying.',
         };
         const message = (result.code === 'DECLINED' && result.message) || messages[result.code];

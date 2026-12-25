@@ -26,10 +26,11 @@ function spinCloseIcon(event: React.MouseEvent<HTMLButtonElement>) {
   if (!window.matchMedia('(hover: hover) and (prefers-reduced-motion: no-preference)').matches) return;
   const icon = event.currentTarget.querySelector('.ep-icon');
   if (!icon || icon.getAnimations().length) return;
-  icon.animate(
-    [{ transform: 'rotate(0deg)' }, { transform: 'rotate(360deg)' }],
-    { duration: 800, easing: 'ease-in-out', iterations: 1 },
-  );
+  icon.animate([{ transform: 'rotate(0deg)' }, { transform: 'rotate(360deg)' }], {
+    duration: 800,
+    easing: 'ease-in-out',
+    iterations: 1,
+  });
 }
 
 function ScrollDown({ label, column }: { label: string; column: number }) {
@@ -365,126 +366,123 @@ export function ShipmentPreparationModal({
   }, [order, isOpen]);
 
   // Query live carrier rates for destination & parcel
-  const fetchLiveRates = useCallback(
-    async () => {
-      if (!order) return;
-      const version = ++quoteVersion.current;
-      setCurrentShipment(null);
-      setCalculated(true);
-      setRates([]);
-      setSelectedRateId(null);
-      setIsCredentialsError(false);
-      setIsFetchingRates(true);
-      setFetchError(null);
+  const fetchLiveRates = useCallback(async () => {
+    if (!order) return;
+    const version = ++quoteVersion.current;
+    setCurrentShipment(null);
+    setCalculated(true);
+    setRates([]);
+    setSelectedRateId(null);
+    setIsCredentialsError(false);
+    setIsFetchingRates(true);
+    setFetchError(null);
 
-      try {
-        const destCountry = (country || 'US').trim().toUpperCase();
-        const destState = normalizeStateCode(state, destCountry);
-        const effectiveOrderId = order._id || order.id || '';
-        const orderNumber = order.number || effectiveOrderId.slice(0, 8);
+    try {
+      const destCountry = (country || 'US').trim().toUpperCase();
+      const destState = normalizeStateCode(state, destCountry);
+      const effectiveOrderId = order._id || order.id || '';
+      const orderNumber = order.number || effectiveOrderId.slice(0, 8);
 
-        const currentChoice = extractOrderShippingChoice(order);
-        const wtVal = Number(weight);
+      const currentChoice = extractOrderShippingChoice(order);
+      const wtVal = Number(weight);
 
-        // Resolve real recipient name and phone without empty-closure regression
-        const currentRecipient = extractOrderRecipient(order);
-        const effectiveName = (recipientName || currentRecipient.name || 'Valued Customer').trim();
-        const effectivePhone = (recipientPhone || currentRecipient.phone || '5555555555').trim();
+      // Resolve real recipient name and phone without empty-closure regression
+      const currentRecipient = extractOrderRecipient(order);
+      const effectiveName = (recipientName || currentRecipient.name || 'Valued Customer').trim();
+      const effectivePhone = (recipientPhone || currentRecipient.phone || '5555555555').trim();
 
-        const effectiveEmail = (
-          order.buyerInfo?.email ||
-          (order as any)?.buyerContactDetails?.email ||
-          currentRecipient.email ||
-          ''
-        ).trim();
+      const effectiveEmail = (
+        order.buyerInfo?.email ||
+        (order as any)?.buyerContactDetails?.email ||
+        currentRecipient.email ||
+        ''
+      ).trim();
 
-        const shipment = await createShipment({
-          orderId: effectiveOrderId,
-          orderNumber,
-          recipient: {
-            name: effectiveName,
-            street1: addressLine.trim(),
-            street2: apt.trim() || undefined,
-            city: city.trim(),
-            state: destState,
-            zip: zip.trim(),
-            country: destCountry,
-            phone: effectivePhone,
-            email: effectiveEmail,
-          },
-          parcel: {
-            length: Number(length),
-            width: Number(width),
-            height: Number(height),
-            weight: wtVal,
-          },
-          items: (order.lineItems || []).map((item: any, idx: number) => ({
-            id: item._id || item.id || `item-${idx}`,
-            item_id: item._id || item.id || `line-${idx}`,
-            title: item.productName?.original || item.productName?.translated || item.name || `Product ${idx + 1}`,
-            quantity: item.quantity || 1,
-            weight_oz: wtVal / Math.max(1, order.lineItems?.length || 1),
-            price: item.price?.amount ? parseFloat(item.price.amount) : undefined,
-          })),
-          shippingChoice: currentChoice,
-        });
+      const shipment = await createShipment({
+        orderId: effectiveOrderId,
+        orderNumber,
+        recipient: {
+          name: effectiveName,
+          street1: addressLine.trim(),
+          street2: apt.trim() || undefined,
+          city: city.trim(),
+          state: destState,
+          zip: zip.trim(),
+          country: destCountry,
+          phone: effectivePhone,
+          email: effectiveEmail,
+        },
+        parcel: {
+          length: Number(length),
+          width: Number(width),
+          height: Number(height),
+          weight: wtVal,
+        },
+        items: (order.lineItems || []).map((item: any, idx: number) => ({
+          id: item._id || item.id || `item-${idx}`,
+          item_id: item._id || item.id || `line-${idx}`,
+          title: item.productName?.original || item.productName?.translated || item.name || `Product ${idx + 1}`,
+          quantity: item.quantity || 1,
+          weight_oz: wtVal / Math.max(1, order.lineItems?.length || 1),
+          price: item.price?.amount ? parseFloat(item.price.amount) : undefined,
+        })),
+        shippingChoice: currentChoice,
+      });
 
-        if (version !== quoteVersion.current) return;
-        setCurrentShipment(shipment);
-        const returnedRates = shipment.rates || [];
-        setRates(returnedRates);
+      if (version !== quoteVersion.current) return;
+      setCurrentShipment(shipment);
+      const returnedRates = shipment.rates || [];
+      setRates(returnedRates);
 
-        if (returnedRates.length === 0) {
-          setFetchError('No rates available. Check the shipping details and recalculate rates.');
-          return;
-        }
-
-        // Match rate with customer's checkout choice
-        const match = matchRateWithCheckoutChoice(returnedRates, currentChoice);
-        if (match) {
-          setSelectedRateId(match.matchedRate.id);
-        } else {
-          setSelectedRateId(returnedRates[0].id);
-        }
-      } catch (err: any) {
-        if (version !== quoteVersion.current) return;
-        console.error('Fetch live rates error:', err);
-        const errMsg = err?.message || 'Failed to fetch carrier rates';
-        const isCreds =
-          Boolean(err?.isCredentialsError) ||
-          /credentials|api.?key|unauthorized|401|forbidden|403|not configured|digest|Server Components render/i.test(
-            errMsg,
-          );
-
-        setIsCredentialsError(isCreds);
-        if (isCreds) {
-          setFetchError(
-            'EasyPost API credentials are not configured or invalid. Please configure your EasyPost API Key in Carrier & API Settings before calculating rates.',
-          );
-        } else {
-          setFetchError(errMsg);
-        }
-      } finally {
-        if (version === quoteVersion.current) setIsFetchingRates(false);
+      if (returnedRates.length === 0) {
+        setFetchError('No rates available. Check the shipping details and recalculate rates.');
+        return;
       }
-    },
-    [
-      order,
-      addressLine,
-      apt,
-      city,
-      state,
-      zip,
-      country,
-      recipientName,
-      recipientPhone,
-      length,
-      width,
-      height,
-      weight,
-      createShipment,
-    ],
-  );
+
+      // Match rate with customer's checkout choice
+      const match = matchRateWithCheckoutChoice(returnedRates, currentChoice);
+      if (match) {
+        setSelectedRateId(match.matchedRate.id);
+      } else {
+        setSelectedRateId(returnedRates[0].id);
+      }
+    } catch (err: any) {
+      if (version !== quoteVersion.current) return;
+      console.error('Fetch live rates error:', err);
+      const errMsg = err?.message || 'Failed to fetch carrier rates';
+      const isCreds =
+        Boolean(err?.isCredentialsError) ||
+        /credentials|api.?key|unauthorized|401|forbidden|403|not configured|digest|Server Components render/i.test(
+          errMsg,
+        );
+
+      setIsCredentialsError(isCreds);
+      if (isCreds) {
+        setFetchError(
+          'EasyPost API credentials are not configured or invalid. Please configure your EasyPost API Key in Carrier & API Settings before calculating rates.',
+        );
+      } else {
+        setFetchError(errMsg);
+      }
+    } finally {
+      if (version === quoteVersion.current) setIsFetchingRates(false);
+    }
+  }, [
+    order,
+    addressLine,
+    apt,
+    city,
+    state,
+    zip,
+    country,
+    recipientName,
+    recipientPhone,
+    length,
+    width,
+    height,
+    weight,
+    createShipment,
+  ]);
 
   // Request rates once after the order fields have populated.
   useEffect(() => {
@@ -726,12 +724,7 @@ export function ShipmentPreparationModal({
         }}
       >
         <header>
-          <button
-            className='ep-dialog-close'
-            aria-label='Close'
-            onMouseEnter={spinCloseIcon}
-            onClick={onClose}
-          >
+          <button className='ep-dialog-close' aria-label='Close' onMouseEnter={spinCloseIcon} onClick={onClose}>
             <Icon name='X' />
           </button>
           <h2 id='fulfill-title'>
@@ -762,18 +755,26 @@ export function ShipmentPreparationModal({
             <div className='ep-notice ep-quota-notice' role={quotaReached ? 'alert' : 'status'}>
               <Icon name='CircleAlert' />
               <div>
-                <strong>{quotaReached ? 'Production label limit reached' : 'Production label allowance running low'}</strong>
+                <strong>
+                  {quotaReached ? 'Production label limit reached' : 'Production label allowance running low'}
+                </strong>
                 {quotaReached ? (
                   <div>
-                    {plan ? `Your ${plan.name} plan's allowance of ${plan.monthlyLabelQuota} production labels is used or reserved.` : 'Your production label allowance has been reached.'}
-                    {' '}Upgrade your plan or wait until the allowance resets.
+                    {plan
+                      ? `Your ${plan.name} plan's allowance of ${plan.monthlyLabelQuota} production labels is used or reserved.`
+                      : 'Your production label allowance has been reached.'}{' '}
+                    Upgrade your plan or wait until the allowance resets.
                   </div>
                 ) : (
-                  <div>{remaining} of {plan?.monthlyLabelQuota} production labels remaining.</div>
+                  <div>
+                    {remaining} of {plan?.monthlyLabelQuota} production labels remaining.
+                  </div>
                 )}
                 {subscriptionSummary && <div>Next reset {utc(subscriptionSummary.cycleResetDate)}.</div>}
               </div>
-              <button type='button' className='ep-btn' onClick={viewPlans}>View plans</button>
+              <button type='button' className='ep-btn' onClick={viewPlans}>
+                View plans
+              </button>
             </div>
           )}
           <div className='ep-split'>
@@ -879,12 +880,18 @@ export function ShipmentPreparationModal({
               <>
                 {selectedRate ? title(selectedRate) + ' · ' + price(selectedRate) : 'No rate selected'}
                 <small>
-                  {selectedRate ? estimate(selectedRate) + (test ? ' · Test label' : '') : 'Calculate rates to continue'}
+                  {selectedRate
+                    ? estimate(selectedRate) + (test ? ' · Test label' : '')
+                    : 'Calculate rates to continue'}
                 </small>
               </>
             )}
           </div>
-          <button className='ep-btn primary ep-buy-label' disabled={busy || !selectedRate || quotaReached} onClick={handleBuySelectedLabel}>
+          <button
+            className='ep-btn primary ep-buy-label'
+            disabled={busy || !selectedRate || quotaReached}
+            onClick={handleBuySelectedLabel}
+          >
             <Icon name='Printer' />
             {isBuying ? 'Purchasing…' : 'Buy label' + (selectedRate ? ' · ' + price(selectedRate) : '')}
           </button>

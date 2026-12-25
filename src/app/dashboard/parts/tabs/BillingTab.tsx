@@ -76,7 +76,8 @@ export function BillingTab({ onNavigateTab }: BillingTabProps) {
             </Text>
             <Text>
               Next renewal {sub.nextRenewal ? utc(sub.nextRenewal) : 'not scheduled'}
-              {' · '}{summary.currentUsage.reserved} pending · {summary.currentUsage.testLabels} test labels
+              {' · '}
+              {summary.currentUsage.reserved} pending · {summary.currentUsage.testLabels} test labels
             </Text>
             {sub.paidThrough && (
               <Text>Paid through {utc(sub.paidThrough)}. Cancellation preserves access through the paid period.</Text>

@@ -175,7 +175,9 @@ export function OrdersTab({ onNavigateTab }: { onNavigateTab?: (tab: string) => 
   const total = tableData.reduce((sum, row) => sum + Number(row.total.slice(1)), 0);
   return (
     <>
-      {isLoading ? <MetricsSkeleton /> : (
+      {isLoading ? (
+        <MetricsSkeleton />
+      ) : (
         <section className='ep-metrics'>
           {[
             ['Store orders', orders.length, 'Synced from Wix Stores', 'Package'],
@@ -260,7 +262,9 @@ export function OrdersTab({ onNavigateTab }: { onNavigateTab?: (tab: string) => 
                   )}
                 </>
               ) : r.isFulfilled ? (
-                <span className='ep-action-complete' role='status'>No shipping action</span>
+                <span className='ep-action-complete' role='status'>
+                  No shipping action
+                </span>
               ) : (
                 <button className='primary' onClick={() => handleOpenFulfillModal(r.rawOrder)}>
                   Create shipment

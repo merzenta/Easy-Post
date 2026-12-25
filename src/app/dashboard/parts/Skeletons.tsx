@@ -11,8 +11,12 @@ export function MetricsSkeleton() {
             <Shimmer width='48%' />
             <Shimmer width={20} height={20} />
           </div>
-          <strong><Shimmer width={width} height={30} /></strong>
-          <small><Shimmer width='65%' height={12} /></small>
+          <strong>
+            <Shimmer width={width} height={30} />
+          </strong>
+          <small>
+            <Shimmer width='65%' height={12} />
+          </small>
         </article>
       ))}
     </section>
@@ -72,18 +76,24 @@ export function DashboardSkeleton() {
       <div className='ep-content' aria-hidden='true'>
         <MetricsSkeleton />
         <section className='ep-card'>
-          <header><PanelHeading /></header>
+          <header>
+            <PanelHeading />
+          </header>
           <table>
             <thead>
               <tr>
                 {orderColumns.map(({ title, kind }) => (
-                  <th key={title} className={kind}><Shimmer width='65%' height={12} /></th>
+                  <th key={title} className={kind}>
+                    <Shimmer width='65%' height={12} />
+                  </th>
                 ))}
               </tr>
             </thead>
             <TableSkeletonRows columns={orderColumns} />
           </table>
-          <footer><Shimmer width={70} /></footer>
+          <footer>
+            <Shimmer width={70} />
+          </footer>
         </section>
       </div>
     </main>

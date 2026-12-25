@@ -78,9 +78,7 @@ export function DataTable<T extends { id: string }>({
               </tbody>
             )}
           </table>
-          <footer>
-            {loading ? <Shimmer width={70} /> : `${rows.length} ${noun}${rows.length === 1 ? '' : 's'}`}
-          </footer>
+          <footer>{loading ? <Shimmer width={70} /> : `${rows.length} ${noun}${rows.length === 1 ? '' : 's'}`}</footer>
         </>
       )}
     </section>
